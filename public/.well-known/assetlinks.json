@@ -5,7 +5,8 @@
       "namespace": "android_app",
       "package_name": "com.purple.stock.app",
       "sha256_cert_fingerprints": [
-        "01:E1:24:10:FD:C5:03:29:8E:FD:27:E7:DD:45:89:F6:0E:DE:53:3C:46:48:A9:19:B1:1C:6D:E4:96:4B:D3:E3"
+        "01:E1:24:10:FD:C5:03:29:8E:FD:27:E7:DD:45:89:F6:0E:DE:53:3C:46:48:A9:19:B1:1C:6D:E4:96:4B:D3:E3",
+        "33:62:95:BB:EF:73:CF:14:5D:DA:53:9E:8E:A5:13:0A:49:30:4E:47:08:05:C5:66:90:11:91:52:71:C3:4E:99"
       ]
     }
   }
