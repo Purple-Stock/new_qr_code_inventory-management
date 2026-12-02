@@ -80,7 +80,10 @@
     "vitest": "4.1.12"
   },
   "overrides": {
-    "minimatch": "11.0.3",
+    "minimatch": "11.0.10",
+    "cross-spawn": "7.1.2",
+    "ws": "8.23.1",
+    "fast-xml-parser": "5.12.1",
     "dompurify": "^3.4.17",
     "nanoid": "^3.3.18",
     "postcss": "^8.5.15",
