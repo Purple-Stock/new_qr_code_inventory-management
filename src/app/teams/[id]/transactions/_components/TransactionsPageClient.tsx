@@ -2,9 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Info, Plus } from "lucide-react";
+import { Download, Info, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/lib/i18n";
+import { useToast } from "@/components/ui/use-toast-simple";
 import Link from "next/link";
 import { Label } from "@/components/ui/label";
 import { TeamLayout } from "@/components/shared/TeamLayout";
@@ -12,6 +13,7 @@ import { TablePager } from "@/components/shared/TablePager";
 import { TutorialTour, type TourStep } from "@/components/TutorialTour";
 import { useSortedPage } from "@/hooks/useSortedPage";
 import { formatLocation } from "../_utils/getTransactionType";
+import { downloadCsv, transactionsToCsv } from "../_utils/exportTransactionsCsv";
 import { TransactionsList } from "./TransactionsList";
 import { TransactionsSearch } from "./TransactionsSearch";
 import type { CounterpartyTeamOption, TransactionWithDetails, Team } from "../_types";
@@ -36,6 +38,7 @@ export function TransactionsPageClient({
   canDeleteTransactions,
 }: TransactionsPageClientProps) {
   const router = useRouter();
+  const { toast } = useToast();
   const { t } = useTranslation();
   const transactionGetters = useMemo(
     () => ({
@@ -49,7 +52,7 @@ export function TransactionsPageClient({
     }),
     [t]
   );
-  const { sort, onSort, setPage, paginated } = useSortedPage(transactions, transactionGetters);
+  const { sort, onSort, setPage, sorted, paginated } = useSortedPage(transactions, transactionGetters);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const [counterpartyTeamId, setCounterpartyTeamId] = useState(initialCounterpartyTeamId);
@@ -67,6 +70,35 @@ export function TransactionsPageClient({
 
   const handleRefresh = () => {
     router.refresh();
+  };
+
+  const handleExportCsv = () => {
+    if (sorted.length === 0) {
+      toast({ variant: "destructive", title: t.transactions.exportNoTransactions, description: "" });
+      return;
+    }
+
+    const csv = transactionsToCsv(
+      sorted,
+      {
+        date: t.transactions.date,
+        type: t.transactions.type,
+        item: t.transactions.item,
+        quantity: t.transactions.quantity,
+        notes: t.transactions.notes,
+      },
+      {
+        stock_in: t.transactions.stockIn,
+        stock_out: t.transactions.stockOut,
+        adjust: t.transactions.adjust,
+        move: t.transactions.move,
+        count: t.transactions.count,
+      }
+    );
+    const slug = team.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase() || "transactions";
+    const date = new Date().toISOString().slice(0, 10);
+    downloadCsv(csv, `transactions-${slug}-${date}.csv`);
+    toast({ variant: "success", title: t.transactions.exportSuccess, description: "" });
   };
 
   useEffect(() => {
@@ -119,6 +151,17 @@ export function TransactionsPageClient({
           <p className="text-sm sm:text-base text-ink-2">{t.transactions.subtitle}</p>
         </div>
         <div className="flex items-center gap-2 sm:gap-3">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleExportCsv}
+            data-tour="tour-transactions-export"
+            className="border-hairline text-ink-2 hover:bg-raised h-10 sm:h-11 text-xs sm:text-sm touch-manipulation min-h-[40px] sm:min-h-0"
+          >
+            <Download className="h-3 w-3 sm:h-4 sm:w-4 mr-1 sm:mr-2" />
+            <span className="hidden sm:inline">{t.transactions.exportCsv}</span>
+            <span className="sm:hidden">{t.transactions.exportCsvShort}</span>
+          </Button>
           <Button
             variant="outline"
             onClick={() => setIsTutorialOpen(true)}
