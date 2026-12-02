@@ -24,6 +24,10 @@ vi.mock("@/components/TutorialTour", () => ({
   TutorialTour: () => null,
 }));
 
+vi.mock("@/components/ui/use-toast-simple", () => ({
+  useToast: () => ({ toast: vi.fn() }),
+}));
+
 vi.mock("@/app/teams/[id]/transactions/_components/TransactionsList", () => ({
   TransactionsList: ({
     transactions,
@@ -61,6 +65,8 @@ vi.mock("@/lib/i18n", () => ({
         subtitle: "Histórico",
         searchPlaceholder: "Buscar",
         stockIn: "Entrada",
+        exportCsv: "Exportar CSV",
+        exportCsvShort: "Exportar",
         counterpartyTeamFilter: "Time",
         allCounterpartyTeams: "Todos",
         interTeamOnly: "Só entre times",
