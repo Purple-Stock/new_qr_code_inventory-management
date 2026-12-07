@@ -994,7 +994,7 @@ export const en = {
     tourCustomFieldsDesc:
       "Configure item fields used by your team, including values that can appear on labels.",
     userTypesTitle: "User types",
-    userTypesHint: "Admin, operator, and viewer are factory roles.",
+    userTypesHint: "Admin, operator, and viewer are built-in roles.",
     newUserType: "New type",
     editUserType: "Edit type",
     deleteUserType: "Delete type",
@@ -1015,6 +1015,6 @@ export const en = {
     userTypeLockedHint: "Checkboxes are read-only. Changing the type changes everyone on it.",
     userTypeInUse: "Type is in use by a member",
     userTypeSaved: "Type saved",
-    factoryRoleCannotEdit: "Factory role",
+    factoryRoleCannotEdit: "Built-in role",
   },
 };

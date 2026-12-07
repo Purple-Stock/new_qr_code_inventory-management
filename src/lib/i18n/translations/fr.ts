@@ -1000,7 +1000,7 @@ export const fr = {
     tourCustomFieldsDesc:
       "Configurez les champs d'article utilisés par l'équipe, y compris ceux affichables sur les étiquettes.",
     userTypesTitle: "Types d'utilisateurs",
-    userTypesHint: "Admin, opérateur et lecteur sont des rôles d'usine.",
+    userTypesHint: "Admin, opérateur et lecteur sont des rôles prédéfinis.",
     newUserType: "Nouveau type",
     editUserType: "Modifier le type",
     deleteUserType: "Supprimer le type",
@@ -1021,6 +1021,6 @@ export const fr = {
     userTypeLockedHint: "Cases en lecture seule. Modifier le type change tout le monde dessus.",
     userTypeInUse: "Type utilisé par un membre",
     userTypeSaved: "Type enregistré",
-    factoryRoleCannotEdit: "Rôle d'usine",
+    factoryRoleCannotEdit: "Rôle prédéfini",
   },
 };
