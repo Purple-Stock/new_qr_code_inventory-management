@@ -95,6 +95,44 @@ export function parseStoredWritePermissions(
   }
 }
 
+export function sanitizePermissionOverrides(
+  value: unknown
+): PermissionOverrides | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const result: PermissionOverrides = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (entry !== true && entry !== false) continue;
+    if (key === "qr_only") {
+      if (entry === true) result.qr_only = true;
+      continue;
+    }
+    if (isTeamWritePermission(key) && entry === false) {
+      result[key] = false;
+    }
+  }
+  return Object.keys(result).length === 0 ? null : result;
+}
+
+export function parsePermissionOverridesJson(
+  json: string | null | undefined
+): PermissionOverrides | null {
+  if (!json) return null;
+  try {
+    return sanitizePermissionOverrides(JSON.parse(json) as unknown);
+  } catch {
+    return null;
+  }
+}
+
+export function serializePermissionOverrides(
+  overrides: PermissionOverrides | null
+): string | null {
+  if (!overrides || Object.keys(overrides).length === 0) return null;
+  return JSON.stringify(overrides);
+}
+
 function emptyAccess(role: TeamMemberRole): EffectiveTeamAccess {
   return {
     role,

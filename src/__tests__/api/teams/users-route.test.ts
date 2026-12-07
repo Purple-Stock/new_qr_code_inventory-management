@@ -43,7 +43,19 @@ describe("/api/teams/[id]/users route", () => {
       mockedGetTeamUsersForManagement.mockResolvedValue({
         ok: true,
         data: {
-          members: [{ userId: 1, email: "admin@acme.com", role: "admin", status: "active" }],
+          members: [
+            {
+              userId: 1,
+              email: "admin@acme.com",
+              role: "admin",
+              status: "active",
+              customRoleId: null,
+              customRoleName: null,
+              permissionOverrides: null,
+              qrOnly: false,
+              permissions: [],
+            },
+          ],
           availableUsers: [{ id: 3, email: "viewer@acme.com" }],
           companyTeams: [{ id: 99, name: "Other Team" }],
           currentUserId: 21,
@@ -57,7 +69,19 @@ describe("/api/teams/[id]/users route", () => {
 
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({
-        members: [{ userId: 1, email: "admin@acme.com", role: "admin", status: "active" }],
+        members: [
+          {
+            userId: 1,
+            email: "admin@acme.com",
+            role: "admin",
+            status: "active",
+            customRoleId: null,
+            customRoleName: null,
+            permissionOverrides: null,
+            qrOnly: false,
+            permissions: [],
+          },
+        ],
         availableUsers: [{ id: 3, email: "viewer@acme.com" }],
         companyTeams: [{ id: 99, name: "Other Team" }],
         currentUserId: 21,

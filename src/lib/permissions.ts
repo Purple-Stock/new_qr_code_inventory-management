@@ -7,9 +7,9 @@ import { getUserIdFromSessionCookie } from "@/lib/session";
 import type { TeamMemberRole, UserRole } from "@/db/schema";
 import {
   hasTeamPermission,
+  parsePermissionOverridesJson,
   parseStoredWritePermissions,
   resolveEffectiveTeamAccess,
-  type PermissionOverrides,
   type TeamPermission,
 } from "@/lib/team-permissions";
 
@@ -53,11 +53,13 @@ export function isUserRole(value: unknown): value is UserRole {
   );
 }
 
-// "custom" is on the TeamMemberRole union for the resolver; this guard stays
-// factory-only until assignment (Task 6) so HTTP cannot persist a custom row
-// without custom_role_id.
 export function isTeamMemberRole(value: unknown): value is TeamMemberRole {
-  return value === "admin" || value === "operator" || value === "viewer";
+  return (
+    value === "admin" ||
+    value === "operator" ||
+    value === "viewer" ||
+    value === "custom"
+  );
 }
 
 export function can(role: UserRole, permission: Permission) {
@@ -69,21 +71,6 @@ export function can(role: UserRole, permission: Permission) {
 
 export function getUserIdFromRequest(request: NextRequest): number | null {
   return getUserIdFromSessionCookie(request);
-}
-
-function parsePermissionOverridesJson(
-  json: string | null
-): PermissionOverrides | null {
-  if (!json) return null;
-  try {
-    const parsed = JSON.parse(json) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return null;
-    }
-    return parsed as PermissionOverrides;
-  } catch {
-    return null;
-  }
 }
 
 async function loadCustomRoleInput(customRoleId: number | null) {

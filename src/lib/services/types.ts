@@ -4,7 +4,11 @@ import type {
   StockTransactionType,
   TeamItemCustomFieldSchemaEntry,
 } from "@/db/schema";
-import type { TeamWritePermission } from "@/lib/team-permissions";
+import type {
+  PermissionOverrides,
+  TeamPermission,
+  TeamWritePermission,
+} from "@/lib/team-permissions";
 
 export type ServiceError = {
   status: number;
@@ -93,6 +97,11 @@ export type ManagedUserDto = {
   email: string;
   role: string;
   status: string;
+  customRoleId: number | null;
+  customRoleName: string | null;
+  permissionOverrides: PermissionOverrides | null;
+  qrOnly: boolean;
+  permissions: TeamPermission[];
 };
 
 export type AvailableUserDto = {
