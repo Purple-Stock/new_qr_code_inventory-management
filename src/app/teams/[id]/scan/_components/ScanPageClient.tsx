@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Info, ScanLine, Search, X, CheckCircle2, AlertCircle, Layers3 } from "lucide-react";
+import { Info, ScanLine, Search, CheckCircle2, AlertCircle, Layers3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast-simple";
@@ -14,25 +14,15 @@ import { fetchApiResult } from "@/lib/api-client";
 import { useSortedPage } from "@/hooks/useSortedPage";
 import { itemLocationRowKey } from "@/lib/stock-by-location-ledger";
 import type { TeamDto } from "@/lib/services/types";
+import { ScanItemSummary, type ScanLookupItem as LookupItem } from "./ScanItemSummary";
 
 const SCAN_HEADER_CLASS = "px-3 sm:px-4 py-2 sm:py-3 text-left text-xs font-medium text-ink-2";
-
-type LookupItem = {
-  id: number;
-  name: string | null;
-  sku: string | null;
-  barcode: string | null;
-  currentStock: number | null;
-  locationId?: number | null;
-  locationName: string | null;
-  photoData: string | null;
-  customFields: Record<string, string> | null;
-};
 
 interface ScanPageClientProps {
   team: TeamDto;
   initialItems: LookupItem[];
   preferServerLookup: boolean;
+  qrOnly?: boolean;
 }
 
 type ScanFeedbackState = "idle" | "loading" | "success" | "multiple" | "not_found" | "error";
@@ -41,6 +31,7 @@ export function ScanPageClient({
   team,
   initialItems,
   preferServerLookup,
+  qrOnly = false,
 }: ScanPageClientProps) {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -52,14 +43,6 @@ export function ScanPageClient({
   const [summaryItem, setSummaryItem] = useState<LookupItem | null>(null);
   const [scanState, setScanState] = useState<ScanFeedbackState>("idle");
   const [scanMessage, setScanMessage] = useState("");
-  const summaryCustomFields = Object.entries(summaryItem?.customFields ?? {}).filter(
-    ([, value]) => Boolean(value)
-  );
-  const customFieldLabelByKey = new Map(
-    (team.itemCustomFieldSchema ?? [])
-      .filter((field) => field.active)
-      .map((field) => [field.key, field.label])
-  );
   const scanGetters = useMemo(
     () => ({
       name: (item: LookupItem) => item.name,
@@ -435,74 +418,13 @@ export function ScanPageClient({
       </Button>
 
       {summaryItem ? (
-        <div className="fixed inset-0 z-50 bg-black/50 p-4 flex items-center justify-center">
-          <div className="w-full max-w-xl max-h-[85vh] bg-white rounded-xl shadow-float overflow-hidden flex flex-col">
-            <div className="px-4 py-3 border-b border-hairline flex items-center justify-between">
-              <h3 className="text-lg font-medium text-ink">{t.scan.summaryTitle}</h3>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-8 w-8 p-0"
-                onClick={() => setSummaryItem(null)}
-                aria-label={t.common.close}
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-            <div className="p-4 sm:p-6 grid grid-cols-1 sm:grid-cols-[160px,1fr] gap-4 overflow-y-auto">
-              <div>
-                {summaryItem.photoData ? (
-                  <img
-                    src={summaryItem.photoData}
-                    alt={summaryItem.name || t.items.unnamedItem}
-                    className="w-full h-40 object-cover rounded-lg border border-hairline"
-                  />
-                ) : (
-                  <div className="w-full h-40 rounded-lg border border-dashed border-hairline bg-raised flex items-center justify-center text-xs text-ink-3 text-center px-2">
-                    {t.scan.noPhoto}
-                  </div>
-                )}
-              </div>
-              <div className="space-y-3">
-                <div>
-                  <p className="text-xs text-ink-3">{t.items.item}</p>
-                  <p className="font-medium text-ink">{summaryItem.name || t.items.unnamedItem}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-ink-3">{t.items.sku}</p>
-                  <p className="font-medium text-ink">{summaryItem.sku || "-"}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-ink-3">{t.labels.barcode}</p>
-                  <p className="font-mono text-sm text-ink">{summaryItem.barcode || "-"}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-ink-3">{t.items.stock}</p>
-                  <p className="font-medium text-ink">{summaryItem.currentStock ?? 0}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-ink-3">{t.locations.title}</p>
-                  <p className="font-medium text-ink">{summaryItem.locationName || t.reports.noLocation}</p>
-                </div>
-                {summaryCustomFields.length > 0 ? (
-                  <div>
-                    <p className="text-xs text-ink-3">{t.itemForm.customFieldsTitle}</p>
-                    <div className="mt-2 space-y-2">
-                      {summaryCustomFields.map(([key, value]) => (
-                        <div key={key} className="rounded-md border border-hairline px-3 py-2">
-                          <p className="text-[11px] text-ink-3">
-                            {customFieldLabelByKey.get(key) ?? key}
-                          </p>
-                          <p className="text-sm font-medium text-ink break-words">{value}</p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </div>
-        </div>
+        <ScanItemSummary
+          item={summaryItem}
+          qrOnly={qrOnly}
+          teamId={team.id}
+          customFieldSchema={team.itemCustomFieldSchema}
+          onClose={() => setSummaryItem(null)}
+        />
       ) : null}
     </TeamLayout>
   );
