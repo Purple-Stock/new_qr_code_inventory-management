@@ -31,6 +31,26 @@ export async function getActiveTeamMemberRole(teamId: number, userId: number) {
   return membership?.role ?? null;
 }
 
+export async function getTeamMemberAccessRow(teamId: number, userId: number) {
+  const [membership] = await sqlite
+    .select({
+      role: teamMembers.role,
+      customRoleId: teamMembers.customRoleId,
+      permissionOverridesJson: teamMembers.permissionOverridesJson,
+    })
+    .from(teamMembers)
+    .where(
+      and(
+        eq(teamMembers.teamId, teamId),
+        eq(teamMembers.userId, userId),
+        eq(teamMembers.status, "active")
+      )
+    )
+    .limit(1);
+
+  return membership ?? null;
+}
+
 export async function countActiveTeamAdmins(teamId: number) {
   const memberships = await sqlite
     .select({ userId: teamMembers.userId })
