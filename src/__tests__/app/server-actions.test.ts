@@ -86,6 +86,26 @@ describe("server actions", () => {
     expect(mockedRevalidatePath).toHaveBeenCalledWith("/teams/9/transactions");
   });
 
+  it("createStockOutAction returns success and revalidates scan", async () => {
+    mockedCreateTeamStockTransaction.mockResolvedValue({
+      ok: true,
+      data: { transaction: { id: 10 } },
+    } as any);
+
+    const result = await createStockOutAction(9, STOCK_BASE_PAYLOAD);
+
+    expect(result).toEqual({ success: true, transaction: { id: 10 } });
+    expect(mockedCreateTeamStockTransaction).toHaveBeenCalledWith({
+      teamId: 9,
+      requestUserId: 77,
+      payload: { ...STOCK_BASE_PAYLOAD, transactionType: "stock_out" },
+    });
+    expect(mockedRevalidatePath).toHaveBeenCalledWith("/teams/9/stock-out");
+    expect(mockedRevalidatePath).toHaveBeenCalledWith("/teams/9/items");
+    expect(mockedRevalidatePath).toHaveBeenCalledWith("/teams/9/transactions");
+    expect(mockedRevalidatePath).toHaveBeenCalledWith("/teams/9/scan");
+  });
+
   it("createStockOutAction maps service error", async () => {
     mockedCreateTeamStockTransaction.mockResolvedValue({
       ok: false,

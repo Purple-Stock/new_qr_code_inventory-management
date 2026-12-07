@@ -38,6 +38,7 @@ export async function createStockOutAction(
     revalidatePath(`/teams/${teamId}/stock-out`);
     revalidatePath(`/teams/${teamId}/items`);
     revalidatePath(`/teams/${teamId}/transactions`);
+    revalidatePath(`/teams/${teamId}/scan`);
 
     return { success: true, transaction: result.data.transaction };
   } catch (error: any) {

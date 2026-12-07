@@ -60,6 +60,11 @@ vi.mock("@/lib/i18n", () => ({
         openSummary: "Open summary",
         summaryTitle: "Summary",
         noPhoto: "No photo",
+        confirmStockOut: "Confirm stock-out",
+        quantityToRemove: "Quantity",
+        stockOutSuccess: "Stock-out recorded",
+        stockOutEmpty: "No stock to remove",
+        quantityExceedsStock: "Quantity exceeds stock",
       },
       items: {
         item: "Item",
@@ -134,6 +139,8 @@ describe("ScanPageClient", () => {
     });
 
     expect(await screen.findByText("Opening summary")).toBeInTheDocument();
+    expect(await screen.findByText("Item A")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Confirm stock-out" })).not.toBeInTheDocument();
   });
 
   it("uses local first and updates with background server validation", async () => {
