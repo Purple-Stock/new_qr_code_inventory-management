@@ -1,5 +1,5 @@
 import {
-  clearInactiveCompanyRoleAssignments,
+  detachInactiveCompanyRoleAssignments,
   countMembersUsingCompanyRole,
   deleteCompanyRole,
   findCompanyRoleById,
@@ -193,7 +193,7 @@ async function persistDeletedRole(
   roleId: number
 ): Promise<ServiceResult<null>> {
   try {
-    await clearInactiveCompanyRoleAssignments(roleId);
+    await detachInactiveCompanyRoleAssignments(roleId);
     await deleteCompanyRole(roleId);
     return { ok: true, data: null };
   } catch {

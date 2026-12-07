@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { faker } from "@faker-js/faker";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { ERROR_CODES } from "@/lib/errors";
 import { getTestDb, cleanupTestDb, clearTestDb } from "../../helpers/test-db";
 import {
@@ -324,6 +324,21 @@ describe("company-roles service", () => {
     expect(listed.ok).toBe(true);
     if (!listed.ok) return;
     expect(listed.data.roles).toHaveLength(0);
+
+    const [detached] = await drizzle
+      .select()
+      .from(teamMembers)
+      .where(
+        and(
+          eq(teamMembers.teamId, team.id),
+          eq(teamMembers.userId, member.id)
+        )
+      )
+      .limit(1);
+    expect(detached).toBeDefined();
+    expect(detached.customRoleId).toBeNull();
+    expect(detached.role).toBe("viewer");
+    expect(detached.permissionOverridesJson).toBeNull();
   });
 
   it("returns 403 when a viewer tries to create or list company roles", async () => {

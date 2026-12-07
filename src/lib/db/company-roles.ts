@@ -104,15 +104,18 @@ export async function countMembersUsingCompanyRole(
 }
 
 /**
- * Null custom_role_id on inactive members so FK does not block delete.
+ * Detach inactive members from a company role so FK does not block delete.
+ * Fail-closed to factory viewer: role=custom ⇔ custom_role_id IS NOT NULL.
  */
-export async function clearInactiveCompanyRoleAssignments(
+export async function detachInactiveCompanyRoleAssignments(
   roleId: number
 ): Promise<void> {
   await sqlite
     .update(teamMembers)
     .set({
+      role: "viewer",
       customRoleId: null,
+      permissionOverridesJson: null,
       updatedAt: new Date(),
     })
     .where(
