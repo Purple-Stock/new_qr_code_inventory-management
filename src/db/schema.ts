@@ -148,6 +148,32 @@ export const companyMembers = sqliteTable(
   })
 );
 
+export const companyRoles = sqliteTable(
+  "company_roles",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    companyId: integer("company_id")
+      .notNull()
+      .references(() => companies.id),
+    name: text("name").notNull(),
+    permissionsJson: text("permissions_json").notNull(),
+    qrOnly: integer("qr_only", { mode: "boolean" }).notNull().default(false),
+    createdAt: integer("created_at", { mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => ({
+    companyNameIdx: uniqueIndex("index_company_roles_on_company_id_and_name").on(
+      table.companyId,
+      table.name
+    ),
+    companyIdIdx: index("index_company_roles_on_company_id").on(table.companyId),
+  })
+);
+
 // Team members table
 export const teamMembers = sqliteTable(
   "team_members",
@@ -163,6 +189,8 @@ export const teamMembers = sqliteTable(
       .$type<MembershipStatus>()
       .notNull()
       .default("active"),
+    customRoleId: integer("custom_role_id"),
+    permissionOverridesJson: text("permission_overrides_json"),
     createdAt: integer("created_at", { mode: "timestamp" })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -457,6 +485,9 @@ export type NewCompany = typeof companies.$inferInsert;
 
 export type CompanyMember = typeof companyMembers.$inferSelect;
 export type NewCompanyMember = typeof companyMembers.$inferInsert;
+
+export type CompanyRole = typeof companyRoles.$inferSelect;
+export type NewCompanyRole = typeof companyRoles.$inferInsert;
 
 export type TeamMember = typeof teamMembers.$inferSelect;
 export type NewTeamMember = typeof teamMembers.$inferInsert;
