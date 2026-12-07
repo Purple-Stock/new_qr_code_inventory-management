@@ -11,7 +11,7 @@ import { relations } from "drizzle-orm";
 
 export type UserRole = "admin" | "operator" | "viewer" | "super_admin";
 export type CompanyMemberRole = "owner" | "admin" | "member";
-export type TeamMemberRole = "admin" | "operator" | "viewer";
+export type TeamMemberRole = "admin" | "operator" | "viewer" | "custom";
 export type MembershipStatus = "active" | "invited" | "suspended";
 export type TeamItemCustomFieldSchemaEntry = {
   key: string;
