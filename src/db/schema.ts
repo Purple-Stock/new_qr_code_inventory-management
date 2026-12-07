@@ -189,7 +189,7 @@ export const teamMembers = sqliteTable(
       .$type<MembershipStatus>()
       .notNull()
       .default("active"),
-    customRoleId: integer("custom_role_id"),
+    customRoleId: integer("custom_role_id").references(() => companyRoles.id),
     permissionOverridesJson: text("permission_overrides_json"),
     createdAt: integer("created_at", { mode: "timestamp" })
       .notNull()
