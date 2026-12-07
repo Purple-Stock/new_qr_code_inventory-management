@@ -11,14 +11,34 @@ export function getErrorMessage(error: unknown, fallback: string): string {
   return getErrorText(error) ?? fallback;
 }
 
+function isUniqueConstraintText(value: unknown): boolean {
+  return (
+    typeof value === "string" &&
+    (value.includes("UNIQUE constraint") ||
+      value.includes("SQLITE_CONSTRAINT_UNIQUE"))
+  );
+}
+
 export function isUniqueConstraintError(error: unknown): boolean {
-  const message = getErrorText(error);
-  if (!message) {
+  if (!error || typeof error !== "object") {
     return false;
   }
 
-  return (
-    message.includes("UNIQUE constraint") ||
-    message.includes("SQLITE_CONSTRAINT_UNIQUE")
-  );
+  if (isUniqueConstraintText(getErrorText(error))) {
+    return true;
+  }
+
+  const record = error as {
+    code?: unknown;
+    extendedCode?: unknown;
+    cause?: unknown;
+  };
+  if (
+    isUniqueConstraintText(record.code) ||
+    isUniqueConstraintText(record.extendedCode)
+  ) {
+    return true;
+  }
+
+  return isUniqueConstraintError(record.cause);
 }

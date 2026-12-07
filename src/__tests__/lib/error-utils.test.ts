@@ -29,5 +29,18 @@ describe("error-utils", () => {
       expect(isUniqueConstraintError({ code: "E_FAIL" })).toBe(false);
       expect(isUniqueConstraintError(undefined)).toBe(false);
     });
+
+    it("returns true when drizzle wraps a libsql unique constraint on cause", () => {
+      const wrapped = Object.assign(
+        new Error("Failed query: insert into company_roles"),
+        {
+          cause: {
+            code: "SQLITE_CONSTRAINT",
+            extendedCode: "SQLITE_CONSTRAINT_UNIQUE",
+          },
+        }
+      );
+      expect(isUniqueConstraintError(wrapped)).toBe(true);
+    });
   });
 });
