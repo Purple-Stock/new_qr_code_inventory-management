@@ -52,6 +52,9 @@ export function isUserRole(value: unknown): value is UserRole {
   );
 }
 
+// "custom" is on the TeamMemberRole union for the resolver; this guard stays
+// factory-only until assignment (Task 6) so HTTP cannot persist a custom row
+// without custom_role_id.
 export function isTeamMemberRole(value: unknown): value is TeamMemberRole {
   return value === "admin" || value === "operator" || value === "viewer";
 }

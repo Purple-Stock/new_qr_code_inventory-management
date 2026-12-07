@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { faker } from "@faker-js/faker";
+import type { TeamMemberRole } from "@/db/schema";
 import {
   ADMIN_TEAM_PERMISSIONS,
   OPERATOR_TEAM_PERMISSIONS,
@@ -79,6 +80,61 @@ describe("resolveEffectiveTeamAccess", () => {
     expect(stockPermissionForTransactionType("adjust")).toBe("stock:adjust");
   });
 
+  it("returns null for count transactions", () => {
+    expect(stockPermissionForTransactionType("count")).toBeNull();
+  });
+
+  it("fails closed for unknown roles instead of treating them as operators", () => {
+    const access = resolveEffectiveTeamAccess({
+      role: "typo" as TeamMemberRole,
+      customRole: null,
+      permissionOverrides: { "stock:in": true, qr_only: true },
+    });
+    expect(access.permissions).toEqual([]);
+    expect(access.qrOnly).toBe(false);
+    expect(access.customRoleId).toBeNull();
+    expect(hasTeamPermission(access, "stock:in")).toBe(false);
+  });
+
+  it("gives custom with a missing mold no permissions", () => {
+    const access = resolveEffectiveTeamAccess({
+      role: "custom",
+      customRole: null,
+      permissionOverrides: { "stock:in": true, qr_only: true },
+    });
+    expect(access.permissions).toEqual([]);
+    expect(access.qrOnly).toBe(false);
+    expect(access.customRoleId).toBeNull();
+  });
+
+  it("changes effective access when the same custom mold is updated", () => {
+    const customId = faker.number.int({ min: 1, max: 99 });
+    const before = resolveEffectiveTeamAccess({
+      role: "custom",
+      customRole: {
+        id: customId,
+        permissions: ["stock:out"],
+        qrOnly: true,
+      },
+      permissionOverrides: null,
+    });
+    const after = resolveEffectiveTeamAccess({
+      role: "custom",
+      customRole: {
+        id: customId,
+        permissions: ["stock:in", "item:write"],
+        qrOnly: false,
+      },
+      permissionOverrides: null,
+    });
+    expect(before.customRoleId).toBe(customId);
+    expect(before.permissions).toEqual(["stock:out"]);
+    expect(before.qrOnly).toBe(true);
+    expect(after.customRoleId).toBe(customId);
+    expect(after.permissions).toEqual(["stock:in", "item:write"]);
+    expect(after.qrOnly).toBe(false);
+  });
+
   it("rejects qr_only without stock:out and strips team admin keys", () => {
     const missingOut = validateCustomRolePayload({
       name: "Patio",
@@ -98,6 +154,30 @@ describe("resolveEffectiveTeamAccess", () => {
       expect(stripped.data.qrOnly).toBe(true);
       expect(stripped.data.name).toBe("Patio");
     }
+  });
+
+  it("rejects a non-array permissions payload", () => {
+    const result = validateCustomRolePayload({
+      name: "Patio",
+      permissions: "stock:out",
+      qrOnly: false,
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it("rejects role names that are too short or too long", () => {
+    const tooShort = validateCustomRolePayload({
+      name: faker.string.alpha({ length: 1 }),
+      permissions: ["stock:out"],
+      qrOnly: false,
+    });
+    const tooLong = validateCustomRolePayload({
+      name: faker.string.alpha({ length: 41 }),
+      permissions: ["stock:out"],
+      qrOnly: false,
+    });
+    expect(tooShort.ok).toBe(false);
+    expect(tooLong.ok).toBe(false);
   });
 
   it("exposes the Baixa no QR preset", () => {

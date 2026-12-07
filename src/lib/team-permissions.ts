@@ -30,6 +30,12 @@ export type EffectiveTeamAccess = {
   permissions: readonly TeamPermission[];
 };
 
+type CustomRoleInput = {
+  id: number;
+  permissions: TeamWritePermission[];
+  qrOnly: boolean;
+} | null;
+
 export const OPERATOR_TEAM_PERMISSIONS: readonly TeamWritePermission[] =
   TEAM_WRITE_PERMISSIONS;
 
@@ -72,85 +78,111 @@ function isTeamWritePermission(value: string): value is TeamWritePermission {
   return (TEAM_WRITE_PERMISSIONS as readonly string[]).includes(value);
 }
 
-export function resolveEffectiveTeamAccess(input: {
-  role: TeamMemberRole;
-  customRole: {
-    id: number;
-    permissions: TeamWritePermission[];
-    qrOnly: boolean;
-  } | null;
-  permissionOverrides: PermissionOverrides | null;
-}): EffectiveTeamAccess {
-  if (input.role === "admin") {
-    return {
-      role: "admin",
-      customRoleId: null,
-      qrOnly: false,
-      permissions: ADMIN_TEAM_PERMISSIONS,
-    };
-  }
+function emptyAccess(role: TeamMemberRole): EffectiveTeamAccess {
+  return {
+    role,
+    customRoleId: null,
+    qrOnly: false,
+    permissions: [],
+  };
+}
 
-  if (input.role === "viewer") {
-    return {
-      role: "viewer",
-      customRoleId: null,
-      qrOnly: false,
-      permissions: [],
-    };
-  }
+function adminAccess(): EffectiveTeamAccess {
+  return {
+    role: "admin",
+    customRoleId: null,
+    qrOnly: false,
+    permissions: ADMIN_TEAM_PERMISSIONS,
+  };
+}
 
-  if (input.role === "custom") {
-    const customRole = input.customRole;
-    if (!customRole) {
-      return {
-        role: "custom",
-        customRoleId: null,
-        qrOnly: false,
-        permissions: [],
-      };
-    }
-    return {
-      role: "custom",
-      customRoleId: customRole.id,
-      qrOnly: customRole.qrOnly,
-      permissions: customRole.permissions.filter(isTeamWritePermission),
-    };
-  }
+function viewerAccess(): EffectiveTeamAccess {
+  return emptyAccess("viewer");
+}
 
-  const overrides = input.permissionOverrides ?? {};
-  const permissions = OPERATOR_TEAM_PERMISSIONS.filter(
-    (permission) => overrides[permission] !== false
-  );
+function customAccess(customRole: CustomRoleInput): EffectiveTeamAccess {
+  if (!customRole) {
+    return emptyAccess("custom");
+  }
+  return {
+    role: "custom",
+    customRoleId: customRole.id,
+    qrOnly: customRole.qrOnly,
+    permissions: customRole.permissions.filter(isTeamWritePermission),
+  };
+}
+
+function operatorAccess(
+  permissionOverrides: PermissionOverrides | null
+): EffectiveTeamAccess {
+  const overrides = permissionOverrides ?? {};
   return {
     role: "operator",
     customRoleId: null,
     qrOnly: overrides.qr_only === true,
-    permissions,
+    permissions: OPERATOR_TEAM_PERMISSIONS.filter(
+      (permission) => overrides[permission] !== false
+    ),
   };
 }
+
+export function resolveEffectiveTeamAccess(input: {
+  role: TeamMemberRole;
+  customRole: CustomRoleInput;
+  permissionOverrides: PermissionOverrides | null;
+}): EffectiveTeamAccess {
+  if (input.role === "admin") return adminAccess();
+  if (input.role === "viewer") return viewerAccess();
+  if (input.role === "custom") return customAccess(input.customRole);
+  if (input.role === "operator") return operatorAccess(input.permissionOverrides);
+  return emptyAccess(input.role);
+}
+
+function parseRoleName(value: unknown): string | null {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (name.length < 2 || name.length > 40) {
+    return null;
+  }
+  return name;
+}
+
+function parseWritePermissions(value: unknown): TeamWritePermission[] | null {
+  if (value === undefined) {
+    return [];
+  }
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  return [
+    ...new Set(
+      value.filter(
+        (entry): entry is TeamWritePermission =>
+          typeof entry === "string" && isTeamWritePermission(entry)
+      )
+    ),
+  ];
+}
+
+type CustomRolePayloadResult =
+  | {
+      ok: true;
+      data: { name: string; permissions: TeamWritePermission[]; qrOnly: boolean };
+    }
+  | { ok: false; error: string };
 
 export function validateCustomRolePayload(payload: {
   name: unknown;
   permissions: unknown;
   qrOnly: unknown;
-}):
-  | { ok: true; data: { name: string; permissions: TeamWritePermission[]; qrOnly: boolean } }
-  | { ok: false; error: string } {
-  const name = typeof payload.name === "string" ? payload.name.trim() : "";
-  if (name.length < 2 || name.length > 40) {
+}): CustomRolePayloadResult {
+  const name = parseRoleName(payload.name);
+  if (name === null) {
     return { ok: false, error: "Role name must be between 2 and 40 characters" };
   }
-  const rawPermissions = Array.isArray(payload.permissions)
-    ? payload.permissions
-    : [];
-  const permissions = [
-    ...new Set(
-      rawPermissions.filter(
-        (value): value is TeamWritePermission =>
-          typeof value === "string" && isTeamWritePermission(value)
-      )
-    ),
-  ];
+  const permissions = parseWritePermissions(payload.permissions);
+  if (permissions === null) {
+    return { ok: false, error: "Permissions must be an array" };
+  }
   const qrOnly = payload.qrOnly === true;
   if (qrOnly && !permissions.includes("stock:out")) {
     return { ok: false, error: "QR-only roles require stock out" };
