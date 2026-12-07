@@ -32,16 +32,21 @@ export function useTeamAccess() {
   return useContext(TeamAccessContext);
 }
 
-export function QrOnlyRedirect() {
+export function QrOnlyRedirect({ children }: { children: ReactNode }) {
   const access = useTeamAccess();
   const pathname = usePathname();
   const router = useRouter();
+  const scanPath = access ? `/teams/${access.teamId}/scan` : "";
+  const settingsPath = access ? `/teams/${access.teamId}/settings` : "";
+  const shouldRedirect =
+    Boolean(access?.qrOnly) &&
+    pathname !== scanPath &&
+    pathname !== settingsPath;
 
   useEffect(() => {
-    if (!access?.qrOnly) return;
-    if (pathname.endsWith("/scan")) return;
-    router.replace(`/teams/${access.teamId}/scan`);
-  }, [access, pathname, router]);
+    if (shouldRedirect) router.replace(scanPath);
+  }, [shouldRedirect, scanPath, router]);
 
-  return null;
+  if (shouldRedirect) return null;
+  return children;
 }

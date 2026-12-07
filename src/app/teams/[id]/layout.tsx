@@ -31,8 +31,7 @@ export default async function TeamIdLayout({
         teamId,
       }}
     >
-      <QrOnlyRedirect />
-      {children}
+      <QrOnlyRedirect>{children}</QrOnlyRedirect>
     </TeamAccessProvider>
   );
 }
