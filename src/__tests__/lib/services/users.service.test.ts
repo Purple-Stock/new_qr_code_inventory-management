@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { eq } from "drizzle-orm";
 import { ERROR_CODES } from "@/lib/errors";
 import { getTestDb, cleanupTestDb, clearTestDb } from "../../helpers/test-db";
 import {
@@ -568,6 +569,39 @@ describe("users service", () => {
     expect(assigned?.qrOnly).toBe(false);
     expect(assigned?.permissions).toEqual([...OPERATOR_TEAM_PERMISSIONS]);
     expect(assigned?.permissions).toContain("stock:in");
+  });
+
+  it("does not create a user when attaching with a customRoleId from another company", async () => {
+    const { admin, team } = await seedCompanyAdmin();
+    const otherCompany = await insertCompany();
+    const foreignRole = await insertCompanyRole(otherCompany.id);
+    const email = faker.internet.email({ provider: "equipe.com.br" }).toLowerCase();
+    const password = faker.internet.password({ length: 12, memorable: false });
+    const userCountBefore = (await drizzle.select({ id: users.id }).from(users)).length;
+
+    const result = await createOrAttachTeamMember({
+      teamId: team.id,
+      requestUserId: admin.id,
+      payload: {
+        email,
+        password,
+        role: "custom",
+        customRoleId: foreignRole.id,
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.status).toBe(400);
+    expect(result.error.errorCode).toBe(ERROR_CODES.VALIDATION_ERROR);
+    expect(notifyNewUserRegisteredMock).not.toHaveBeenCalled();
+    const created = await drizzle
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.email, email));
+    expect(created).toHaveLength(0);
+    const userCountAfter = (await drizzle.select({ id: users.id }).from(users)).length;
+    expect(userCountAfter).toBe(userCountBefore);
   });
 
   it("rejects factory roles that send a customRoleId", async () => {
