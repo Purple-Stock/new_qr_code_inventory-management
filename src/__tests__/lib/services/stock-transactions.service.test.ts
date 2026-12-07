@@ -7,6 +7,7 @@ import { ERROR_CODES } from "@/lib/errors";
 import { getTestDb, cleanupTestDb, clearTestDb } from "../../helpers/test-db";
 import {
   companies,
+  companyRoles,
   items,
   locations,
   stockTransactions,
@@ -91,6 +92,85 @@ describe("stock-transactions service", () => {
     });
 
     expect(result.ok).toBe(true);
+  });
+
+  it("allows stock_out and rejects stock_in for a QR-out custom role", async () => {
+    const { drizzle } = getTestDb();
+    const [user] = await drizzle
+      .insert(users)
+      .values({
+        email: "qr-out-custom@example.com",
+        passwordHash: "hash",
+        role: "operator",
+      })
+      .returning();
+    const [company] = await drizzle
+      .insert(companies)
+      .values({ name: "QR Out Co", slug: "qr-out-co" })
+      .returning();
+    const [team] = await drizzle
+      .insert(teams)
+      .values({ name: "QR Out Team", userId: user.id, companyId: company.id })
+      .returning();
+    const [role] = await drizzle
+      .insert(companyRoles)
+      .values({
+        companyId: company.id,
+        name: "Baixa no QR",
+        permissionsJson: JSON.stringify(["stock:out"]),
+        qrOnly: true,
+      })
+      .returning();
+    await drizzle.insert(teamMembers).values({
+      teamId: team.id,
+      userId: user.id,
+      role: "custom",
+      status: "active",
+      customRoleId: role.id,
+    });
+    const [location] = await drizzle
+      .insert(locations)
+      .values({ name: "Yard", description: null, teamId: team.id })
+      .returning();
+    const [item] = await drizzle
+      .insert(items)
+      .values({
+        name: "Pallet",
+        barcode: "qr-out-pallet",
+        teamId: team.id,
+        locationId: location.id,
+        initialQuantity: 5,
+        currentStock: 5,
+      })
+      .returning();
+
+    const outResult = await createTeamStockTransaction({
+      teamId: team.id,
+      requestUserId: user.id,
+      payload: {
+        itemId: item.id,
+        transactionType: "stock_out",
+        quantity: 1,
+        locationId: location.id,
+      },
+    });
+    expect(outResult.ok).toBe(true);
+
+    const inResult = await createTeamStockTransaction({
+      teamId: team.id,
+      requestUserId: user.id,
+      payload: {
+        itemId: item.id,
+        transactionType: "stock_in",
+        quantity: 1,
+        locationId: location.id,
+      },
+    });
+    expect(inResult.ok).toBe(false);
+    if (!inResult.ok) {
+      expect(inResult.error.status).toBe(403);
+      expect(inResult.error.errorCode).toBe(ERROR_CODES.INSUFFICIENT_PERMISSIONS);
+    }
   });
 
   it("returns 400 for invalid payload", async () => {

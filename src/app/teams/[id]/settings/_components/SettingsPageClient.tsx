@@ -30,6 +30,11 @@ import type {
   ManagedUserRole,
   Team,
 } from "../_types";
+import {
+  CompanyRolesSection,
+  type CompanyRoleOption,
+} from "./CompanyRolesPanel";
+import { MemberRoleEditor } from "./MemberRoleEditor";
 
 type TeamCustomFieldSchemaEntry = {
   key: string;
@@ -69,6 +74,7 @@ export default function SettingsPageClient({
   const [managedUsers, setManagedUsers] = useState<ManagedUser[]>([]);
   const [availableUsers, setAvailableUsers] = useState<AvailableUser[]>([]);
   const [companyTeams, setCompanyTeams] = useState<CompanyTeam[]>([]);
+  const [companyRoles, setCompanyRoles] = useState<CompanyRoleOption[]>([]);
   const [currentUserId, setCurrentUserId] = useState<number | null>(null);
   const [canManageUsers, setCanManageUsers] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -273,47 +279,6 @@ export default function SettingsPageClient({
     }
   };
 
-  const handleUserRoleChange = async (
-    managedUserId: number,
-    role: ManagedUserRole
-  ) => {
-    try {
-      const parsed = await fetchApiJsonResult<{ member: ManagedUser }>(
-        `/api/teams/${teamId}/users/${managedUserId}`,
-        {
-        method: "PATCH",
-          body: { role },
-          fallbackError: t.settings.couldNotUpdateRole,
-        },
-      );
-      if (!parsed.ok) {
-        toast({
-          title: t.common.error,
-          description: t.settings.couldNotUpdateRole,
-          variant: "destructive",
-        });
-        return;
-      }
-
-      setManagedUsers((prev) =>
-        prev.map((user) =>
-          user.userId === managedUserId ? { ...user, role: parsed.data.member.role } : user
-        )
-      );
-
-      toast({
-        title: t.common.success,
-        description: t.settings.roleUpdatedSuccessfully,
-      });
-    } catch (error) {
-      toast({
-        title: t.common.error,
-        description: t.settings.couldNotUpdateRole,
-        variant: "destructive",
-      });
-    }
-  };
-
   const handleRemoveMember = async (managedUserId: number) => {
     setIsMemberSaving(true);
     try {
@@ -350,6 +315,7 @@ export default function SettingsPageClient({
     email: string;
     password: string;
     role: ManagedUserRole;
+    customRoleId?: number;
     teamIds: number[];
   }) => {
     if (!isValidEmail(payload.email)) {
@@ -386,6 +352,9 @@ export default function SettingsPageClient({
           password: payload.password,
           role: payload.role,
           teamIds: payload.teamIds,
+          ...(payload.role === "custom" && payload.customRoleId != null
+            ? { customRoleId: payload.customRoleId }
+            : {}),
         },
         fallbackError: t.settings.couldNotCreateUser,
       });
@@ -1157,6 +1126,12 @@ export default function SettingsPageClient({
                     {t.settings.usersPermissionsSubtitle}
                   </p>
 
+                  <CompanyRolesSection
+                    companyId={initialTeam.companyId}
+                    teamId={teamId}
+                    onRolesChange={setCompanyRoles}
+                  />
+
                   <div className="mb-4 flex justify-end">
                     <Button
                       type="button"
@@ -1199,7 +1174,7 @@ export default function SettingsPageClient({
                                 </p>
                               )}
                             </div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-start gap-2">
                               <Button
                                 type="button"
                                 variant="outline"
@@ -1209,21 +1184,19 @@ export default function SettingsPageClient({
                               >
                                 <Pencil className="h-4 w-4" />
                               </Button>
-                              <select
-                                value={managedUser.role}
-                                onChange={(e) =>
-                                  handleUserRoleChange(
-                                    managedUser.userId,
-                                    e.target.value as ManagedUserRole
-                                  )
-                                }
+                              <MemberRoleEditor
+                                teamId={teamId}
+                                member={managedUser}
+                                companyRoles={companyRoles}
                                 disabled={isLastAdmin || isMemberSaving}
-                                className="h-10 rounded-md border border-hairline px-3 text-sm disabled:bg-raised disabled:text-ink-3"
-                              >
-                                <option value="admin">{t.settings.roleAdmin}</option>
-                                <option value="operator">{t.settings.roleOperator}</option>
-                                <option value="viewer">{t.settings.roleViewer}</option>
-                              </select>
+                                onUpdated={(updated) => {
+                                  setManagedUsers((prev) =>
+                                    prev.map((user) =>
+                                      user.userId === updated.userId ? updated : user
+                                    )
+                                  );
+                                }}
+                              />
                               <Button
                                 type="button"
                                 variant="outline"
@@ -1361,6 +1334,7 @@ export default function SettingsPageClient({
             isOpen={isAddUserModalOpen}
             isSaving={isMemberSaving}
             teams={companyTeams}
+            companyRoles={companyRoles}
             onClose={() => setIsAddUserModalOpen(false)}
             onSubmit={handleCreateUserAndAddMember}
           />

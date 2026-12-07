@@ -54,6 +54,11 @@ describe("/api/teams/[id]/users/[userId] route", () => {
             email: "member@acme.com",
             role: "operator",
             status: "active",
+            customRoleId: null,
+            customRoleName: null,
+            permissionOverrides: null,
+            qrOnly: false,
+            permissions: [],
           },
         },
       });
@@ -75,6 +80,11 @@ describe("/api/teams/[id]/users/[userId] route", () => {
           email: "member@acme.com",
           role: "operator",
           status: "active",
+          customRoleId: null,
+          customRoleName: null,
+          permissionOverrides: null,
+          qrOnly: false,
+          permissions: [],
         },
       });
       expect(mockedUpdateManagedTeamMember).toHaveBeenCalledWith({

@@ -25,17 +25,21 @@ import { fetchApiResult } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { ui } from "@/lib/ui";
 import { AppHeader } from "@/components/brand/AppHeader";
+import { useTeamAccess } from "@/components/shared/TeamAccessProvider";
 import Link from "next/link";
 
 interface TeamLayoutProps {
   team: { id: number; name: string };
   activeMenuItem?: string;
+  qrOnly?: boolean;
   children: React.ReactNode;
 }
 
-export function TeamLayout({ team, activeMenuItem, children }: TeamLayoutProps) {
+export function TeamLayout({ team, activeMenuItem, qrOnly, children }: TeamLayoutProps) {
   const router = useRouter();
   const { t } = useTranslation();
+  const accessQrOnly = useTeamAccess()?.qrOnly ?? false;
+  const isQrOnly = qrOnly ?? accessQrOnly;
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const teamId = team.id.toString();
@@ -60,7 +64,7 @@ export function TeamLayout({ team, activeMenuItem, children }: TeamLayoutProps) 
     { icon: Tag, label: t.menu.labels, href: `/teams/${teamId}/labels`, key: "labels" },
     { icon: FileBarChart, label: t.menu.reports, href: `/teams/${teamId}/reports`, key: "reports" },
     { icon: Settings, label: t.menu.settings, href: `/teams/${teamId}/settings`, key: "settings" },
-  ];
+  ].filter((item) => !isQrOnly || item.key === "scan");
 
   const renderNav = (onNavigate?: () => void, collapsed = false) => (
     <nav className="flex flex-col gap-1">

@@ -5,6 +5,7 @@ import { getTeamWithStats } from "@/lib/db/teams";
 import { ERROR_CODES } from "@/lib/errors";
 import { getErrorMessage } from "@/lib/error-utils";
 import { authorizeTeamPermission } from "@/lib/permissions";
+import { stockPermissionForTransactionType } from "@/lib/team-permissions";
 import { parseStockTransactionPayload } from "@/lib/contracts/schemas";
 import type { ServiceResult, StockTransactionDto } from "@/lib/services/types";
 import {
@@ -44,8 +45,18 @@ export async function createTeamStockTransaction(params: {
   }
   const payload = parsed.data;
 
+  const stockPermission = stockPermissionForTransactionType(
+    payload.transactionType
+  );
+  if (!stockPermission) {
+    return {
+      ok: false,
+      error: validationServiceError("Unsupported transaction type"),
+    };
+  }
+
   const auth = await authorizeTeamPermission({
-    permission: "stock:write",
+    permission: stockPermission,
     teamId: params.teamId,
     requestUserId: params.requestUserId,
   });
@@ -97,7 +108,7 @@ export async function createTeamStockTransaction(params: {
       }
 
       const destinationAuth = await authorizeTeamPermission({
-        permission: "stock:write",
+        permission: stockPermission,
         teamId: destinationTeamId,
         requestUserId: params.requestUserId,
       });

@@ -15,12 +15,10 @@ import {
   getTeamMembersWithUsers,
   isActiveCompanyMember,
   suspendTeamMember,
-  updateTeamMemberRole,
-  upsertTeamMember,
 } from "@/lib/db/team-members";
 import { ERROR_CODES } from "@/lib/errors";
 import { verifyPassword } from "@/lib/auth";
-import { authorizeTeamPermission, isTeamMemberRole, isUserRole } from "@/lib/permissions";
+import { authorizeTeamPermission } from "@/lib/permissions";
 import { isValidEmail, normalizeEmail } from "@/lib/contracts/schemas";
 import type {
   AvailableUserDto,
@@ -41,6 +39,13 @@ import {
   toManagedUserDto,
 } from "@/lib/services/mappers";
 import { notifyNewUserRegistered } from "@/lib/services/new-user-alert";
+import {
+  applyManagedMemberAssignment,
+  assertAssignableCustomRole,
+  parseOptionalAssignment,
+  parseRequiredAssignment,
+  persistCreatedAssignments,
+} from "@/lib/services/users/assignment";
 
 export async function getTeamUsersForManagement(params: {
   teamId: number;
@@ -148,8 +153,15 @@ export async function createOrAttachTeamMember(params: {
       params.payload && typeof params.payload === "object"
         ? (params.payload as Record<string, unknown>)
         : {};
+    const assignment = parseRequiredAssignment(body);
+    if (!assignment.ok) return assignment;
+    const scoped = await assertAssignableCustomRole(
+      team.companyId,
+      assignment.data
+    );
+    if (!scoped.ok) return scoped;
+
     let userId = parseInt(String(body.userId), 10);
-    const role = body.role;
     const password = typeof body.password === "string" ? body.password : "";
     const rawEmail = typeof body.email === "string" ? body.email : "";
     const email = normalizeEmail(rawEmail);
@@ -196,13 +208,6 @@ export async function createOrAttachTeamMember(params: {
       }
     }
 
-    if (!isTeamMemberRole(role)) {
-      return {
-        ok: false,
-        error: validationServiceError("Invalid role"),
-      };
-    }
-
     let targetTeamIds = [params.teamId];
     if (Array.isArray(body.teamIds)) {
       targetTeamIds = body.teamIds
@@ -238,13 +243,13 @@ export async function createOrAttachTeamMember(params: {
       }
     }
 
-    for (const targetTeamId of targetTeamIds) {
-      await upsertTeamMember({
-        teamId: targetTeamId,
-        userId,
-        role,
-      });
-    }
+    const persisted = await persistCreatedAssignments({
+      teamIds: targetTeamIds,
+      userId,
+      companyId: team.companyId,
+      assignment: assignment.data,
+    });
+    if (!persisted.ok) return persisted;
 
     return { ok: true, data: { teamIds: targetTeamIds } };
   } catch {
@@ -284,68 +289,32 @@ export async function updateManagedTeamMember(params: {
   if (!auth.ok) {
     return { ok: false, error: authServiceError(auth) };
   }
+  const team = auth.team;
+  if (!team) {
+    return {
+      ok: false,
+      error: notFoundServiceError(ERROR_CODES.TEAM_NOT_FOUND, "Team not found"),
+    };
+  }
 
   try {
     const body =
       params.payload && typeof params.payload === "object"
         ? (params.payload as Record<string, unknown>)
         : {};
-    const { role } = body;
     const rawEmail = typeof body.email === "string" ? body.email : "";
     const email = normalizeEmail(rawEmail);
     const newPassword = typeof body.newPassword === "string" ? body.newPassword : "";
 
-    if (role !== undefined && !isTeamMemberRole(role)) {
-      return { ok: false, error: validationServiceError("Invalid role") };
-    }
-
-    if (role !== undefined && role !== "admin") {
-      const members = await getTeamMembers(params.teamId);
-      const currentMember = members.find((member) => member.userId === params.targetUserId);
-      if (!currentMember) {
-        return {
-          ok: false,
-          error: notFoundServiceError(ERROR_CODES.TEAM_MEMBER_NOT_FOUND, "Team member not found"),
-        };
-      }
-
-      if (currentMember.role === "admin") {
-        const adminCount = await countActiveTeamAdmins(params.teamId);
-        if (adminCount <= 1) {
-          return {
-            ok: false,
-            error: makeServiceError(
-              400,
-              ERROR_CODES.LAST_ADMIN_CANNOT_BE_REMOVED,
-              "Last admin cannot be removed"
-            ),
-          };
-        }
-      }
-    }
-
-    if (role !== undefined) {
-      const membership = await updateTeamMemberRole({
-        teamId: params.teamId,
-        userId: params.targetUserId,
-        role,
-      });
-      if (!membership) {
-        return {
-          ok: false,
-          error: notFoundServiceError(ERROR_CODES.TEAM_MEMBER_NOT_FOUND, "Team member not found"),
-        };
-      }
-    } else {
-      const members = await getTeamMembers(params.teamId);
-      const currentMember = members.find((member) => member.userId === params.targetUserId);
-      if (!currentMember) {
-        return {
-          ok: false,
-          error: notFoundServiceError(ERROR_CODES.TEAM_MEMBER_NOT_FOUND, "Team member not found"),
-        };
-      }
-    }
+    const assignment = parseOptionalAssignment(body);
+    if (!assignment.ok) return assignment;
+    const applied = await applyManagedMemberAssignment({
+      teamId: params.teamId,
+      userId: params.targetUserId,
+      companyId: team.companyId,
+      assignment: assignment.data,
+    });
+    if (!applied.ok) return applied;
 
     if (email) {
       if (!isValidEmail(email)) {
@@ -401,12 +370,7 @@ export async function updateManagedTeamMember(params: {
     return {
       ok: true,
       data: {
-        member: toManagedUserDto({
-          userId: refreshedMember.userId,
-          email: refreshedMember.email,
-          role: refreshedMember.role,
-          status: refreshedMember.status,
-        }),
+        member: toManagedUserDto(refreshedMember),
       },
     };
   } catch {

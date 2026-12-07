@@ -1,4 +1,4 @@
-import type { Item, StockTransaction } from "@/db/schema";
+import type { Item, StockTransaction, TeamMemberRole } from "@/db/schema";
 import type { TransactionWithDetails } from "@/lib/db/stock-transactions";
 import type {
   AdminPipelineStatus,
@@ -14,6 +14,11 @@ import type {
   TransactionDto,
 } from "@/lib/services/types";
 import type { ReportStats } from "@/lib/db/reports";
+import {
+  parsePermissionOverridesJson,
+  parseStoredWritePermissions,
+  resolveEffectiveTeamAccess,
+} from "@/lib/team-permissions";
 
 function toIsoString(value: Date | string | number | null | undefined): string {
   if (value === null || value === undefined) {
@@ -186,17 +191,66 @@ export function toLocationDto(location: {
   };
 }
 
+function asTeamMemberRole(role: string): TeamMemberRole {
+  if (
+    role === "admin" ||
+    role === "operator" ||
+    role === "viewer" ||
+    role === "custom"
+  ) {
+    return role;
+  }
+  return "viewer";
+}
+
+function customRoleInput(member: {
+  role: string;
+  customRoleId: number | null;
+  customRolePermissionsJson: string | null;
+  customRoleQrOnly: boolean | null;
+}) {
+  if (member.role !== "custom" || member.customRoleId == null) {
+    return null;
+  }
+  return {
+    id: member.customRoleId,
+    permissions:
+      parseStoredWritePermissions(member.customRolePermissionsJson ?? "[]") ?? [],
+    qrOnly: member.customRoleQrOnly === true,
+  };
+}
+
 export function toManagedUserDto(member: {
   userId: number;
   email: string;
   role: string;
   status: string;
+  customRoleId: number | null;
+  customRoleName: string | null;
+  customRolePermissionsJson: string | null;
+  customRoleQrOnly: boolean | null;
+  permissionOverridesJson: string | null;
 }): ManagedUserDto {
+  const role = asTeamMemberRole(member.role);
+  const permissionOverrides =
+    role === "operator"
+      ? parsePermissionOverridesJson(member.permissionOverridesJson)
+      : null;
+  const access = resolveEffectiveTeamAccess({
+    role,
+    customRole: customRoleInput(member),
+    permissionOverrides,
+  });
   return {
     userId: member.userId,
     email: member.email,
     role: member.role,
     status: member.status,
+    customRoleId: role === "custom" ? member.customRoleId : null,
+    customRoleName: role === "custom" ? member.customRoleName : null,
+    permissionOverrides,
+    qrOnly: access.qrOnly,
+    permissions: [...access.permissions],
   };
 }
 

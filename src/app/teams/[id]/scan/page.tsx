@@ -1,6 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { requirePageUserId } from "@/lib/page-session";
 import { getTeamBasicData, getTeamItemsData } from "@/lib/services/team-dashboard";
+import { getTeamMemberEffectiveAccess } from "@/lib/services/team-access";
 import { ScanPageClient } from "./_components/ScanPageClient";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +20,11 @@ export default async function ScanPage({ params }: PageProps) {
   }
 
   const requestUserId = await requirePageUserId();
+  const access = await getTeamMemberEffectiveAccess(teamId, requestUserId);
+  if (!access) {
+    notFound();
+  }
+
   const { team, subscriptionRequired } = await getTeamBasicData(teamId, {
     requestUserId,
   });
@@ -63,6 +69,7 @@ export default async function ScanPage({ params }: PageProps) {
       team={team}
       initialItems={lookupItems}
       preferServerLookup={preferServerLookup}
+      qrOnly={access.qrOnly === true}
     />
   );
 }
