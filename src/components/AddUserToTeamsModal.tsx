@@ -7,9 +7,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useTranslation } from "@/lib/i18n";
 
-type TeamRole = "admin" | "operator" | "viewer";
+type TeamRole = "admin" | "operator" | "viewer" | "custom";
 
 interface TeamOption {
+  id: number;
+  name: string;
+}
+
+interface CompanyRoleOption {
   id: number;
   name: string;
 }
@@ -18,26 +23,42 @@ interface AddUserToTeamsModalProps {
   isOpen: boolean;
   isSaving: boolean;
   teams: TeamOption[];
+  companyRoles?: CompanyRoleOption[];
   onClose: () => void;
   onSubmit: (data: {
     email: string;
     password: string;
     role: TeamRole;
+    customRoleId?: number;
     teamIds: number[];
   }) => Promise<void>;
+}
+
+function parseRoleSelectValue(value: string): {
+  role: TeamRole;
+  customRoleId?: number;
+} {
+  if (value.startsWith("custom:")) {
+    return { role: "custom", customRoleId: Number(value.slice("custom:".length)) };
+  }
+  if (value === "admin" || value === "operator" || value === "viewer") {
+    return { role: value };
+  }
+  return { role: "viewer" };
 }
 
 export function AddUserToTeamsModal({
   isOpen,
   isSaving,
   teams,
+  companyRoles = [],
   onClose,
   onSubmit,
 }: AddUserToTeamsModalProps) {
   const { t } = useTranslation();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState<TeamRole>("viewer");
+  const [roleValue, setRoleValue] = useState("viewer");
   const [selectedTeamIds, setSelectedTeamIds] = useState<number[]>([]);
 
   useEffect(() => {
@@ -45,7 +66,7 @@ export function AddUserToTeamsModal({
       setSelectedTeamIds(teams.map((team) => team.id));
       setEmail("");
       setPassword("");
-      setRole("viewer");
+      setRoleValue("viewer");
     }
   }, [isOpen, teams]);
 
@@ -59,10 +80,14 @@ export function AddUserToTeamsModal({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    const parsedRole = parseRoleSelectValue(roleValue);
     await onSubmit({
       email: email.trim(),
       password: password.trim(),
-      role,
+      role: parsedRole.role,
+      ...(parsedRole.customRoleId != null
+        ? { customRoleId: parsedRole.customRoleId }
+        : {}),
       teamIds: selectedTeamIds,
     });
   };
@@ -118,16 +143,24 @@ export function AddUserToTeamsModal({
           </div>
 
           <div>
-            <Label className="text-sm font-medium text-ink-2 mb-2 block">{t.settings.modalDefaultTeamRole}</Label>
+            <Label htmlFor="user-default-role" className="text-sm font-medium text-ink-2 mb-2 block">
+              {t.settings.modalDefaultTeamRole}
+            </Label>
             <select
-              value={role}
-              onChange={(e) => setRole(e.target.value as TeamRole)}
+              id="user-default-role"
+              value={roleValue}
+              onChange={(e) => setRoleValue(e.target.value)}
               className="h-10 rounded-md border border-hairline px-3 text-sm w-full md:w-56"
               disabled={isSaving}
             >
               <option value="admin">{t.settings.roleAdmin}</option>
               <option value="operator">{t.settings.roleOperator}</option>
               <option value="viewer">{t.settings.roleViewer}</option>
+              {companyRoles.map((role) => (
+                <option key={role.id} value={`custom:${role.id}`}>
+                  {role.name}
+                </option>
+              ))}
             </select>
           </div>
 
