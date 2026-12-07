@@ -999,6 +999,7 @@ export const ptBR = {
     deleteUserType: "Apagar tipo",
     userTypeName: "Nome",
     userTypeNamePlaceholder: "Ex.: Baixa no QR",
+    userTypeNameLength: "O nome deve ter de 2 a 40 caracteres.",
     presetQrStockOut: "Baixa no QR",
     permissionItemWrite: "Cadastro de item",
     permissionItemDelete: "Apagar item",

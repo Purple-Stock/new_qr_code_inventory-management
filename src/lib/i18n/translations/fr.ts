@@ -1006,6 +1006,7 @@ export const fr = {
     deleteUserType: "Supprimer le type",
     userTypeName: "Nom",
     userTypeNamePlaceholder: "Ex. : Sortie QR",
+    userTypeNameLength: "Le nom doit contenir entre 2 et 40 caractères.",
     presetQrStockOut: "Sortie QR",
     permissionItemWrite: "Fiche article",
     permissionItemDelete: "Supprimer l'article",

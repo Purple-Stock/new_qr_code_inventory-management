@@ -1000,6 +1000,7 @@ export const en = {
     deleteUserType: "Delete type",
     userTypeName: "Name",
     userTypeNamePlaceholder: "e.g. QR stock-out",
+    userTypeNameLength: "Name must be 2–40 characters.",
     presetQrStockOut: "QR stock-out",
     permissionItemWrite: "Item create/edit",
     permissionItemDelete: "Delete item",

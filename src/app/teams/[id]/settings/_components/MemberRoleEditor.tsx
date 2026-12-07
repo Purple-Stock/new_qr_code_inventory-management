@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import { fetchApiJsonResult } from "@/lib/api-client";
 import { useToast } from "@/components/ui/use-toast-simple";
 import { useTranslation } from "@/lib/i18n";
@@ -37,8 +38,27 @@ export function MemberRoleEditor({
   const roleOptions = roleSelectOptions(companyRoles, member);
   const isCustom = member.role === "custom";
   const isOperator = member.role === "operator";
+  const [localOverrides, setLocalOverrides] = useState<PermissionOverrides>(
+    () => member.permissionOverrides ?? {}
+  );
+  const overridesRef = useRef(localOverrides);
+  const patchGenerationRef = useRef(0);
+
+  // Reset on member switch only — a stale PATCH must not clobber optimistic overrides via props.
+  useEffect(() => {
+    const next = member.permissionOverrides ?? {};
+    overridesRef.current = next;
+    setLocalOverrides(next);
+    patchGenerationRef.current += 1;
+  }, [member.userId]);
+
+  const applyLocalOverrides = (next: PermissionOverrides) => {
+    overridesRef.current = next;
+    setLocalOverrides(next);
+  };
 
   const patchAssignment = async (body: AssignmentBody) => {
+    const requestId = ++patchGenerationRef.current;
     const parsed = await fetchApiJsonResult<{ member: ManagedUser }>(
       `/api/teams/${teamId}/users/${member.userId}`,
       {
@@ -47,6 +67,7 @@ export function MemberRoleEditor({
         fallbackError: t.settings.couldNotUpdateRole,
       }
     );
+    if (requestId !== patchGenerationRef.current) return;
     if (!parsed.ok) {
       toast({
         title: t.common.error,
@@ -55,6 +76,7 @@ export function MemberRoleEditor({
       });
       return;
     }
+    applyLocalOverrides(parsed.data.member.permissionOverrides ?? {});
     onUpdated?.(parsed.data.member);
     toast({
       title: t.common.success,
@@ -72,23 +94,29 @@ export function MemberRoleEditor({
     next: boolean
   ) => {
     if (disabled || !isOperator) return;
+    const permissionOverrides = withOverride(
+      overridesRef.current,
+      permission,
+      next
+    );
+    applyLocalOverrides(permissionOverrides);
     void patchAssignment({
       role: "operator",
-      permissionOverrides: {
-        ...(member.permissionOverrides ?? {}),
-        [permission]: next,
-      },
+      permissionOverrides,
     });
   };
 
   const handleToggleQrOnly = (next: boolean) => {
     if (disabled || !isOperator) return;
+    const permissionOverrides = withOverride(
+      overridesRef.current,
+      "qr_only",
+      next
+    );
+    applyLocalOverrides(permissionOverrides);
     void patchAssignment({
       role: "operator",
-      permissionOverrides: {
-        ...(member.permissionOverrides ?? {}),
-        qr_only: next,
-      },
+      permissionOverrides,
     });
   };
 
@@ -112,8 +140,8 @@ export function MemberRoleEditor({
 
       {isOperator ? (
         <PermissionBoxes
-          selectedPermissions={operatorSelectedPermissions(member)}
-          qrOnly={member.permissionOverrides?.qr_only === true}
+          selectedPermissions={operatorSelectedPermissions(localOverrides)}
+          qrOnly={localOverrides.qr_only === true}
           disabled={disabled}
           onTogglePermission={handleTogglePermission}
           onToggleQrOnly={handleToggleQrOnly}
@@ -171,7 +199,16 @@ function assignmentFromSelectValue(value: string): AssignmentBody {
   return { role: "viewer" };
 }
 
-function operatorSelectedPermissions(member: ManagedUser): TeamWritePermission[] {
-  const overrides = member.permissionOverrides ?? {};
+function withOverride(
+  current: PermissionOverrides,
+  key: TeamWritePermission | "qr_only",
+  next: boolean
+): PermissionOverrides {
+  return { ...current, [key]: next };
+}
+
+function operatorSelectedPermissions(
+  overrides: PermissionOverrides
+): TeamWritePermission[] {
   return TEAM_WRITE_PERMISSIONS.filter((permission) => overrides[permission] !== false);
 }

@@ -117,7 +117,14 @@ export function CompanyRolesPanel({
   const handleSave = async () => {
     if (!editor) return;
     const payload = savePayload(editor);
-    if (!payload) return;
+    if (!payload) {
+      toast({
+        title: t.common.error,
+        description: t.settings.userTypeNameLength,
+        variant: "destructive",
+      });
+      return;
+    }
 
     setIsSaving(true);
     try {
@@ -235,6 +242,7 @@ export function CompanyRolesPanel({
                 setEditor({ ...editor, name: event.target.value })
               }
               placeholder={t.settings.userTypeNamePlaceholder}
+              maxLength={40}
               disabled={isSaving}
             />
           </div>
@@ -257,7 +265,11 @@ export function CompanyRolesPanel({
             >
               {t.common.cancel}
             </Button>
-            <Button type="button" onClick={() => void handleSave()} disabled={isSaving}>
+            <Button
+              type="button"
+              onClick={() => void handleSave()}
+              disabled={isSaving || savePayload(editor) == null}
+            >
               {t.common.save}
             </Button>
           </div>

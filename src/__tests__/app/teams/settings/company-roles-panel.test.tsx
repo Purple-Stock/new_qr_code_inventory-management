@@ -135,6 +135,7 @@ describe("CompanyRolesPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "QR stock-out" }));
 
     expect(screen.getByLabelText("Name")).toHaveValue("QR stock-out");
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
     expect(screen.getByRole("checkbox", { name: "Stock out" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "QR only" })).toBeChecked();
 
@@ -149,6 +150,30 @@ describe("CompanyRolesPanel", () => {
         qrOnly: true,
       });
     });
+  });
+
+  it("disables Save until the user type name is 2–40 characters", async () => {
+    render(<CompanyRolesPanel teamId={TEAM_ID} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "New type" }));
+    await waitFor(() => {
+      expect(mockedFetchApiResult).toHaveBeenCalled();
+    });
+
+    const name = screen.getByLabelText("Name");
+    const save = () => screen.getByRole("button", { name: "Save" });
+
+    expect(name).toHaveAttribute("maxLength", "40");
+    expect(save()).toBeDisabled();
+
+    fireEvent.change(name, { target: { value: "A" } });
+    expect(save()).toBeDisabled();
+
+    fireEvent.change(name, { target: { value: "  A  " } });
+    expect(save()).toBeDisabled();
+
+    fireEvent.change(name, { target: { value: "QR" } });
+    expect(save()).toBeEnabled();
   });
 });
 
@@ -239,13 +264,60 @@ describe("MemberRoleEditor", () => {
         `/api/teams/${TEAM_ID}/users/3`,
         "PATCH"
       )?.init?.body;
-      expect(body).toEqual(
-        expect.objectContaining({
-          role: "operator",
-          permissionOverrides: expect.objectContaining({ "stock:in": false }),
-        })
-      );
+      expect(body).toEqual({
+        role: "operator",
+        permissionOverrides: { "stock:in": false },
+      });
     });
+  });
+
+  it("PATCHes both operator overrides when Stock in and Stock out are unchecked before the first PATCH returns", async () => {
+    let resolveFirst: (value: {
+      ok: true;
+      data: { member: ManagedUser };
+      status: number;
+    }) => void = () => {};
+    const firstPatch = new Promise<{
+      ok: true;
+      data: { member: ManagedUser };
+      status: number;
+    }>((resolve) => {
+      resolveFirst = resolve;
+    });
+    mockedFetchApiJsonResult.mockImplementationOnce(() => firstPatch);
+
+    render(
+      <MemberRoleEditor
+        teamId={TEAM_ID}
+        member={operatorMember()}
+        companyRoles={[{ id: 9, name: "QR stock-out" }]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Stock in" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Stock out" }));
+
+    await waitFor(() => {
+      const bodies = mockedFetchApiJsonResult.mock.calls.map(
+        ([, init]) => (init as { body?: unknown } | undefined)?.body
+      );
+      expect(bodies).toContainEqual({
+        role: "operator",
+        permissionOverrides: {
+          "stock:in": false,
+          "stock:out": false,
+        },
+      });
+    });
+
+    resolveFirst(
+      okResult({
+        member: {
+          ...operatorMember(),
+          permissionOverrides: { "stock:in": false },
+        },
+      })
+    );
   });
 });
 
