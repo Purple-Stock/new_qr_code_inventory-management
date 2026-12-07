@@ -6,12 +6,11 @@ import { findCompanyRoleById } from "@/lib/db/company-roles";
 import { getUserIdFromSessionCookie } from "@/lib/session";
 import type { TeamMemberRole, UserRole } from "@/db/schema";
 import {
-  TEAM_WRITE_PERMISSIONS,
   hasTeamPermission,
+  parseStoredWritePermissions,
   resolveEffectiveTeamAccess,
   type PermissionOverrides,
   type TeamPermission,
-  type TeamWritePermission,
 } from "@/lib/team-permissions";
 
 export type { EffectiveTeamAccess, TeamPermission } from "@/lib/team-permissions";
@@ -82,22 +81,6 @@ function parsePermissionOverridesJson(
       return null;
     }
     return parsed as PermissionOverrides;
-  } catch {
-    return null;
-  }
-}
-
-function parseStoredWritePermissions(
-  json: string
-): TeamWritePermission[] | null {
-  try {
-    const parsed = JSON.parse(json) as unknown;
-    if (!Array.isArray(parsed)) return null;
-    return parsed.filter(
-      (entry): entry is TeamWritePermission =>
-        typeof entry === "string" &&
-        (TEAM_WRITE_PERMISSIONS as readonly string[]).includes(entry)
-    );
   } catch {
     return null;
   }

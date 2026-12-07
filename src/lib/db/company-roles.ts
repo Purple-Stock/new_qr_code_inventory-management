@@ -1,7 +1,21 @@
 import { sqlite } from "@/db/client";
 import { companyRoles, teamMembers } from "@/db/schema";
 import type { CompanyRole } from "@/db/schema";
+import { isForeignKeyConstraintError } from "@/lib/error-utils";
 import { and, count, eq, ne } from "drizzle-orm";
+
+type TransactionExecutor = Parameters<typeof sqlite.transaction>[0] extends (
+  tx: infer T
+) => Promise<unknown>
+  ? T
+  : typeof sqlite;
+
+export class CompanyRoleInUseError extends Error {
+  constructor() {
+    super("Company role is in use");
+    this.name = "CompanyRoleInUseError";
+  }
+}
 
 /**
  * Find a company role by id
@@ -77,20 +91,11 @@ export async function updateCompanyRole(
   return role ?? null;
 }
 
-/**
- * Delete a company role by id
- */
-export async function deleteCompanyRole(roleId: number): Promise<void> {
-  await sqlite.delete(companyRoles).where(eq(companyRoles.id, roleId));
-}
-
-/**
- * Count active team members assigned to a company role
- */
-export async function countMembersUsingCompanyRole(
+async function countActiveAssignments(
+  tx: TransactionExecutor,
   roleId: number
 ): Promise<number> {
-  const [row] = await sqlite
+  const [row] = await tx
     .select({ count: count() })
     .from(teamMembers)
     .where(
@@ -99,18 +104,14 @@ export async function countMembersUsingCompanyRole(
         eq(teamMembers.status, "active")
       )
     );
-
   return row?.count ?? 0;
 }
 
-/**
- * Detach inactive members from a company role so FK does not block delete.
- * Fail-closed to factory viewer: role=custom ⇔ custom_role_id IS NOT NULL.
- */
-export async function detachInactiveCompanyRoleAssignments(
+async function detachInactiveAssignments(
+  tx: TransactionExecutor,
   roleId: number
 ): Promise<void> {
-  await sqlite
+  await tx
     .update(teamMembers)
     .set({
       role: "viewer",
@@ -124,4 +125,31 @@ export async function detachInactiveCompanyRoleAssignments(
         ne(teamMembers.status, "active")
       )
     );
+}
+
+function rethrowCompanyRoleDeleteError(error: unknown): never {
+  if (error instanceof CompanyRoleInUseError) throw error;
+  if (isForeignKeyConstraintError(error)) {
+    throw new CompanyRoleInUseError();
+  }
+  throw error;
+}
+
+/**
+ * Count, detach inactive, and delete in one transaction so a concurrent
+ * active assignment cannot leave detached viewers after a failed DELETE.
+ */
+export async function deleteCompanyRoleIfUnused(roleId: number): Promise<void> {
+  try {
+    await sqlite.transaction(async (tx) => {
+      const inUse = await countActiveAssignments(tx, roleId);
+      if (inUse > 0) {
+        throw new CompanyRoleInUseError();
+      }
+      await detachInactiveAssignments(tx, roleId);
+      await tx.delete(companyRoles).where(eq(companyRoles.id, roleId));
+    });
+  } catch (error: unknown) {
+    rethrowCompanyRoleDeleteError(error);
+  }
 }

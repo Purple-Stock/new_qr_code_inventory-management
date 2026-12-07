@@ -6,6 +6,7 @@ import {
   OPERATOR_TEAM_PERMISSIONS,
   QR_ONLY_STOCK_OUT_PRESET,
   hasTeamPermission,
+  parseStoredWritePermissions,
   resolveEffectiveTeamAccess,
   stockPermissionForTransactionType,
   validateCustomRolePayload,
@@ -185,5 +186,24 @@ describe("resolveEffectiveTeamAccess", () => {
       permissions: ["stock:out"],
       qrOnly: true,
     });
+  });
+});
+
+describe("parseStoredWritePermissions", () => {
+  it("returns write keys and strips team admin keys", () => {
+    expect(
+      parseStoredWritePermissions(JSON.stringify(["stock:out", "team:delete"]))
+    ).toEqual(["stock:out"]);
+  });
+
+  it("returns null for invalid JSON or a non-array", () => {
+    expect(parseStoredWritePermissions("{")).toBeNull();
+    expect(
+      parseStoredWritePermissions(JSON.stringify({ "stock:out": true }))
+    ).toBeNull();
+  });
+
+  it("returns an empty array for an empty JSON array", () => {
+    expect(parseStoredWritePermissions("[]")).toEqual([]);
   });
 });

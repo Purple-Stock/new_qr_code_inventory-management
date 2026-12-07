@@ -1,7 +1,6 @@
 import {
-  detachInactiveCompanyRoleAssignments,
-  countMembersUsingCompanyRole,
-  deleteCompanyRole,
+  CompanyRoleInUseError,
+  deleteCompanyRoleIfUnused,
   findCompanyRoleById,
   insertCompanyRole,
   listCompanyRoles,
@@ -12,7 +11,7 @@ import { ERROR_CODES } from "@/lib/errors";
 import { isUniqueConstraintError } from "@/lib/error-utils";
 import { authorizeTeamPermission } from "@/lib/permissions";
 import {
-  TEAM_WRITE_PERMISSIONS,
+  parseStoredWritePermissions,
   validateCustomRolePayload,
   type TeamWritePermission,
 } from "@/lib/team-permissions";
@@ -55,29 +54,12 @@ function companyRoleInUseError(): ServiceError {
   );
 }
 
-function isTeamWritePermission(value: string): value is TeamWritePermission {
-  return (TEAM_WRITE_PERMISSIONS as readonly string[]).includes(value);
-}
-
-function parseStoredPermissions(json: string): TeamWritePermission[] {
-  try {
-    const parsed: unknown = JSON.parse(json);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (entry): entry is TeamWritePermission =>
-        typeof entry === "string" && isTeamWritePermission(entry)
-    );
-  } catch {
-    return [];
-  }
-}
-
 function toCompanyRoleDto(role: CompanyRole): CompanyRoleDto {
   return {
     id: role.id,
     companyId: role.companyId,
     name: role.name,
-    permissions: parseStoredPermissions(role.permissionsJson),
+    permissions: parseStoredWritePermissions(role.permissionsJson) ?? [],
     qrOnly: role.qrOnly,
   };
 }
@@ -193,10 +175,12 @@ async function persistDeletedRole(
   roleId: number
 ): Promise<ServiceResult<null>> {
   try {
-    await detachInactiveCompanyRoleAssignments(roleId);
-    await deleteCompanyRole(roleId);
+    await deleteCompanyRoleIfUnused(roleId);
     return { ok: true, data: null };
-  } catch {
+  } catch (error: unknown) {
+    if (error instanceof CompanyRoleInUseError) {
+      return { ok: false, error: companyRoleInUseError() };
+    }
     return {
       ok: false,
       error: internalServiceError(
@@ -265,9 +249,5 @@ export async function deleteCompanyRoleForTeam(params: {
   if (!scoped.ok) return scoped;
   const existing = await loadRoleInCompany(params.roleId, scoped.companyId);
   if (!existing.ok) return existing;
-  const inUse = await countMembersUsingCompanyRole(existing.data.id);
-  if (inUse > 0) {
-    return { ok: false, error: companyRoleInUseError() };
-  }
   return persistDeletedRole(existing.data.id);
 }

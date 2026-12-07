@@ -74,8 +74,25 @@ export function hasTeamPermission(
   return access.permissions.includes(permission);
 }
 
-function isTeamWritePermission(value: string): value is TeamWritePermission {
+export function isTeamWritePermission(
+  value: string
+): value is TeamWritePermission {
   return (TEAM_WRITE_PERMISSIONS as readonly string[]).includes(value);
+}
+
+export function parseStoredWritePermissions(
+  json: string
+): TeamWritePermission[] | null {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (!Array.isArray(parsed)) return null;
+    return parsed.filter(
+      (entry): entry is TeamWritePermission =>
+        typeof entry === "string" && isTeamWritePermission(entry)
+    );
+  } catch {
+    return null;
+  }
 }
 
 function emptyAccess(role: TeamMemberRole): EffectiveTeamAccess {
