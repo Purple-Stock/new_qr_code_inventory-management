@@ -318,7 +318,7 @@ function withToggledPermission(
 
 function withToggledQrOnly(editor: RoleEditor, next: boolean): RoleEditor {
   if (!next) return { ...editor, qrOnly: false };
-  const permissions = editor.permissions.includes("stock:out")
+  const permissions: TeamWritePermission[] = editor.permissions.includes("stock:out")
     ? editor.permissions
     : [...editor.permissions, "stock:out"];
   return { ...editor, qrOnly: true, permissions };
@@ -331,7 +331,7 @@ function savePayload(editor: RoleEditor): {
 } | null {
   const name = editor.name.trim();
   if (name.length < 2 || name.length > 40) return null;
-  const permissions =
+  const permissions: TeamWritePermission[] =
     editor.qrOnly && !editor.permissions.includes("stock:out")
       ? [...editor.permissions, "stock:out"]
       : editor.permissions;

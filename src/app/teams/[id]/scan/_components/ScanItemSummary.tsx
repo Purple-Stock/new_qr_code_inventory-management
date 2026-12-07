@@ -80,7 +80,7 @@ async function confirmScanStockOut(args: {
     args.toast({
       variant: "destructive",
       title: args.errorTitle,
-      description: result.error,
+      description: result.error || args.errorTitle,
     });
     return;
   }

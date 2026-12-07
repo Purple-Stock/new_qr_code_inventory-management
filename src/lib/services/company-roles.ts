@@ -112,10 +112,17 @@ async function authorizeCompanyRoleAdmin(params: {
   if (!auth.ok) {
     return { ok: false, error: authServiceError(auth) };
   }
-  if (auth.team.companyId == null) {
+  const team = auth.team;
+  if (!team) {
+    return {
+      ok: false,
+      error: notFoundServiceError(ERROR_CODES.TEAM_NOT_FOUND, "Team not found"),
+    };
+  }
+  if (team.companyId == null) {
     return { ok: false, error: companyRequiredError() };
   }
-  return { ok: true, companyId: auth.team.companyId };
+  return { ok: true, companyId: team.companyId };
 }
 
 async function loadRoleInCompany(

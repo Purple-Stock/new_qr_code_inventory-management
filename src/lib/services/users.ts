@@ -289,6 +289,13 @@ export async function updateManagedTeamMember(params: {
   if (!auth.ok) {
     return { ok: false, error: authServiceError(auth) };
   }
+  const team = auth.team;
+  if (!team) {
+    return {
+      ok: false,
+      error: notFoundServiceError(ERROR_CODES.TEAM_NOT_FOUND, "Team not found"),
+    };
+  }
 
   try {
     const body =
@@ -304,7 +311,7 @@ export async function updateManagedTeamMember(params: {
     const applied = await applyManagedMemberAssignment({
       teamId: params.teamId,
       userId: params.targetUserId,
-      companyId: auth.team.companyId,
+      companyId: team.companyId,
       assignment: assignment.data,
     });
     if (!applied.ok) return applied;
