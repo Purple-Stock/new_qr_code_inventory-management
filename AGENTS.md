@@ -64,7 +64,11 @@ Rules:
 
 ```bash
 npm run verify:architecture
-npm test -- --runInBand
+npm test
+npm run crap                 # crapper --no-coverage on src/lib, src/app/api, src/db (CC < 10)
+npm run dry                  # dryer --threshold 0.8 on the same trees
+npm run mutate:scan          # list mutation sites on git changes
+npm run mutate               # mutator --changed --max-workers 1 (PATH needs ~/.local/bin)
 npm run check:dependencies   # npm audit gate used by CI
 npm run build                # when build/config/billing surfaces change
 ```
