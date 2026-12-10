@@ -1,10 +1,19 @@
 "use client";
 
+export function LoadingSpinner({ className = "h-8 w-8" }: { className?: string }) {
+  return (
+    <div
+      className={`inline-block animate-spin rounded-full border-2 border-hairline border-t-brand ${className}`}
+      aria-hidden
+    />
+  );
+}
+
 export function PageLoading({ label }: { label: string }) {
   return (
     <div className="flex min-h-screen items-center justify-center bg-canvas">
       <div className="text-center">
-        <div className="mb-4 inline-block h-8 w-8 rounded-full border-2 border-hairline border-t-brand" />
+        <LoadingSpinner className="mb-4 h-8 w-8" />
         <p className="text-sm text-ink-2">{label}</p>
       </div>
     </div>
