@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { binaryResponse, parseRouteParamId, parseRouteParamIds } from "@/lib/api-route";
+import { faker } from "@faker-js/faker";
+import { binaryResponse, jsonFromService, parseRouteParamId, parseRouteParamIds } from "@/lib/api-route";
+import { validationServiceError } from "@/lib/services/errors";
 
 describe("api-route utils", () => {
   describe("parseRouteParamId", () => {
@@ -27,6 +29,22 @@ describe("api-route utils", () => {
         teamId: null,
         itemId: 9,
       });
+    });
+  });
+
+  describe("jsonFromService", () => {
+    it("maps a successful service result to a json body", async () => {
+      const name = faker.commerce.productName();
+      const response = jsonFromService({ ok: true, data: { name } }, (data) => ({ item: data }));
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ item: { name } });
+    });
+
+    it("maps a failed service result to the service error payload", async () => {
+      const error = validationServiceError("Barcode is required");
+      const response = jsonFromService({ ok: false, error }, () => ({ skipped: true }));
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({ error: "Barcode is required" });
     });
   });
 
