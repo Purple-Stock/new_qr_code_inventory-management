@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { getSessionSecret, SESSION_COOKIE_NAME } from "@/lib/session-secret";
+import { sessionTokenParts } from "@/lib/session-token-parts";
 
 type SessionPayload = {
   userId: number;
@@ -43,43 +44,62 @@ async function sign(value: string): Promise<Uint8Array> {
   return new Uint8Array(signature);
 }
 
+function decodeSignatureBytes(signature: string): Uint8Array | null {
+  try {
+    return base64UrlToBytes(signature);
+  } catch {
+    return null;
+  }
+}
+
+async function sessionSignatureMatches(
+  encodedPayload: string,
+  signature: string
+): Promise<boolean> {
+  const given = decodeSignatureBytes(signature);
+  if (!given) {
+    return false;
+  }
+  const expected = await sign(encodedPayload);
+  return timingSafeEqual(given, expected);
+}
+
+function parseSessionPayload(encodedPayload: string): SessionPayload | null {
+  try {
+    const json = new TextDecoder().decode(base64UrlToBytes(encodedPayload));
+    return JSON.parse(json) as SessionPayload;
+  } catch {
+    return null;
+  }
+}
+
+function liveSessionUserId(payload: SessionPayload | null): number | null {
+  if (!payload) {
+    return null;
+  }
+  if (!payload.userId || !payload.exp) {
+    return null;
+  }
+  if (payload.exp < Math.floor(Date.now() / 1000)) {
+    return null;
+  }
+  return payload.userId;
+}
+
 export async function getUserIdFromSessionTokenEdge(
   token: string | undefined
 ): Promise<number | null> {
   if (!token) {
     return null;
   }
-
-  const [encodedPayload, signature] = token.split(".");
-  if (!encodedPayload || !signature) {
+  const parts = sessionTokenParts(token);
+  if (!parts) {
     return null;
   }
-
-  let given: Uint8Array;
-  try {
-    given = base64UrlToBytes(signature);
-  } catch {
+  if (!(await sessionSignatureMatches(parts.encodedPayload, parts.signature))) {
     return null;
   }
-
-  const expected = await sign(encodedPayload);
-  if (!timingSafeEqual(given, expected)) {
-    return null;
-  }
-
-  try {
-    const json = new TextDecoder().decode(base64UrlToBytes(encodedPayload));
-    const payload = JSON.parse(json) as SessionPayload;
-    if (!payload?.userId || !payload?.exp) {
-      return null;
-    }
-    if (payload.exp < Math.floor(Date.now() / 1000)) {
-      return null;
-    }
-    return payload.userId;
-  } catch {
-    return null;
-  }
+  return liveSessionUserId(parseSessionPayload(parts.encodedPayload));
 }
 
 export async function getUserIdFromSessionCookieEdge(

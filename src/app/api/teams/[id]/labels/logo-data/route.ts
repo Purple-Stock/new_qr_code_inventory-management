@@ -7,6 +7,72 @@ import { internalServiceError } from "@/lib/services/errors";
 import { isTrustedTeamLabelLogoUrl } from "@/lib/services/item-images";
 import { getTeamForUser } from "@/lib/services/teams";
 
+function labelLogoFetchFailed(message: string) {
+  return errorResponse(message, 422, ERROR_CODES.LABEL_LOGO_FETCH_FAILED);
+}
+
+function imageContentType(headers: Headers | undefined): string | undefined {
+  const header = headers?.get("content-type");
+  if (!header) {
+    return undefined;
+  }
+  return header.split(";")[0]?.trim();
+}
+
+function toImageDataUrl(mimeType: string, base64: string): string {
+  return `data:${mimeType};base64,${base64}`;
+}
+
+async function pngDataUrlFromBuffer(sourceBuffer: Buffer): Promise<string | null> {
+  try {
+    const { default: sharp } = await import("sharp");
+    const outputBytes = await sharp(sourceBuffer).png().toBuffer();
+    return toImageDataUrl("image/png", Buffer.from(outputBytes).toString("base64"));
+  } catch {
+    return null;
+  }
+}
+
+function rasterFallbackDataUrl(
+  sourceBuffer: Buffer,
+  contentType: string | undefined
+): string | null {
+  if (contentType !== "image/png" && contentType !== "image/jpeg") {
+    return null;
+  }
+  return toImageDataUrl(contentType, sourceBuffer.toString("base64"));
+}
+
+async function labelLogoDataUrlFromRemote(
+  labelLogoUrl: string,
+  requestHost: string | null
+) {
+  if (!isTrustedTeamLabelLogoUrl(labelLogoUrl, requestHost)) {
+    return labelLogoFetchFailed("Label logo URL is not trusted");
+  }
+
+  const logoResponse = await fetch(labelLogoUrl);
+  if (!logoResponse.ok) {
+    return labelLogoFetchFailed("Could not fetch label logo");
+  }
+
+  const sourceBuffer = Buffer.from(await logoResponse.arrayBuffer());
+  const pngDataUrl = await pngDataUrlFromBuffer(sourceBuffer);
+  if (pngDataUrl) {
+    return successResponse({ dataUrl: pngDataUrl });
+  }
+
+  const fallback = rasterFallbackDataUrl(
+    sourceBuffer,
+    imageContentType(logoResponse.headers)
+  );
+  if (fallback) {
+    return successResponse({ dataUrl: fallback });
+  }
+
+  return labelLogoFetchFailed("Could not process label logo");
+}
+
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -40,49 +106,10 @@ export async function GET(
       return successResponse({ dataUrl: labelLogoUrl });
     }
 
-    const requestHost = request.headers.get("host");
-    if (!isTrustedTeamLabelLogoUrl(labelLogoUrl, requestHost)) {
-      return errorResponse(
-        "Label logo URL is not trusted",
-        422,
-        ERROR_CODES.LABEL_LOGO_FETCH_FAILED
-      );
-    }
-
-    const logoResponse = await fetch(labelLogoUrl);
-    if (!logoResponse.ok) {
-      return errorResponse(
-        "Could not fetch label logo",
-        422,
-        ERROR_CODES.LABEL_LOGO_FETCH_FAILED
-      );
-    }
-
-    const arrayBuffer = await logoResponse.arrayBuffer();
-    const sourceBuffer = Buffer.from(arrayBuffer);
-    const sourceContentType = logoResponse.headers?.get("content-type")?.split(";")[0]?.trim();
-
-    // Normalize to PNG to maximize jsPDF compatibility (jpeg/png are safest).
-    let outputBytes: Uint8Array = sourceBuffer;
-    try {
-      const { default: sharp } = await import("sharp");
-      outputBytes = await sharp(sourceBuffer).png().toBuffer();
-      return successResponse({
-        dataUrl: `data:image/png;base64,${Buffer.from(outputBytes).toString("base64")}`,
-      });
-    } catch {
-      if (sourceContentType === "image/png" || sourceContentType === "image/jpeg") {
-        return successResponse({
-          dataUrl: `data:${sourceContentType};base64,${sourceBuffer.toString("base64")}`,
-        });
-      }
-
-      return errorResponse(
-        "Could not process label logo",
-        422,
-        ERROR_CODES.LABEL_LOGO_FETCH_FAILED
-      );
-    }
+    return await labelLogoDataUrlFromRemote(
+      labelLogoUrl,
+      request.headers.get("host")
+    );
   } catch (error) {
     console.error("Error fetching label logo data:", error);
     return serviceErrorResponse(

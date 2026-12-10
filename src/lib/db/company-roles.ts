@@ -2,6 +2,7 @@ import { sqlite } from "@/db/client";
 import { companyRoles, teamMembers } from "@/db/schema";
 import type { CompanyRole } from "@/db/schema";
 import { isForeignKeyConstraintError } from "@/lib/error-utils";
+import { findFirstEq, listEq } from "@/lib/db/sqlite-first";
 import { and, count, eq, ne } from "drizzle-orm";
 
 type TransactionExecutor = Parameters<typeof sqlite.transaction>[0] extends (
@@ -17,31 +18,12 @@ export class CompanyRoleInUseError extends Error {
   }
 }
 
-/**
- * Find a company role by id
- */
-export async function findCompanyRoleById(
-  id: number
-): Promise<CompanyRole | null> {
-  const [role] = await sqlite
-    .select()
-    .from(companyRoles)
-    .where(eq(companyRoles.id, id))
-    .limit(1);
-
-  return role ?? null;
+export async function findCompanyRoleById(id: number): Promise<CompanyRole | null> {
+  return findFirstEq(companyRoles, companyRoles.id, id);
 }
 
-/**
- * List company roles for a company
- */
-export async function listCompanyRoles(
-  companyId: number
-): Promise<CompanyRole[]> {
-  return sqlite
-    .select()
-    .from(companyRoles)
-    .where(eq(companyRoles.companyId, companyId));
+export async function listCompanyRoles(companyId: number): Promise<CompanyRole[]> {
+  return listEq(companyRoles, companyRoles.companyId, companyId);
 }
 
 /**

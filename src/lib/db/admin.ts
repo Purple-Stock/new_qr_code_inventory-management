@@ -1,16 +1,36 @@
 import { and, count, desc, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import { sqlite } from "@/db/client";
-import { companies, items, stockTransactions, teamMembers, teams, users } from "@/db/schema";
+import {
+  companies,
+  items,
+  stockTransactions,
+  teamMembers,
+  teams,
+  users,
+} from "@/db/schema";
 import {
   getAdminTeamContactStatusesByIds,
   getAdminTeamNotesByIds,
   getAdminTeamPipelineStatusesByIds,
+  type AdminPipelineStatus,
 } from "@/lib/db/admin-internal";
 
 type TeamRow = {
   team: typeof teams.$inferSelect;
   ownerEmail: string | null;
   companyName: string | null;
+};
+
+type AdminContactMaps = {
+  noteByTeam: Map<number, string | null>;
+  pipelineStatusByTeam: Map<number, AdminPipelineStatus | null>;
+  contactStatusByTeam: Map<number, { lastEmailSentAt: Date | null }>;
+};
+
+type AdminTeamStatCounts = {
+  itemCountByTeam: Map<number, number>;
+  transactionCountByTeam: Map<number, number>;
+  memberCountByTeam: Map<number, number>;
 };
 
 function buildSearchCondition(search: string | undefined): SQL | undefined {
@@ -22,19 +42,67 @@ function buildSearchCondition(search: string | undefined): SQL | undefined {
   const pattern = `%${normalized}%`;
   return or(
     sql`lower(${teams.name}) like ${pattern}`,
-    sql`lower(coalesce(${companies.name}, '')) like ${pattern}`
+    sql`lower(coalesce(${companies.name}, '')) like ${pattern}`,
   );
 }
 
-export async function getAdminTeamsWithStats(params: {
-  page: number;
-  pageSize: number;
-  search?: string;
-}) {
-  const offset = (params.page - 1) * params.pageSize;
-  const searchCondition = buildSearchCondition(params.search);
+function mapGetOrNull<T>(map: Map<number, T>, id: number): T | null {
+  return map.get(id) ?? null;
+}
 
-  const baseQuery = sqlite
+function lastEmailSentAtOrNull(
+  contact: { lastEmailSentAt: Date | null } | undefined,
+): Date | null {
+  return contact?.lastEmailSentAt ?? null;
+}
+
+function countFromMap(map: Map<number, number>, id: number): number {
+  return map.get(id) || 0;
+}
+
+function sqlCount(row: { count: number } | undefined): number {
+  return row?.count ?? 0;
+}
+
+function withAdminTeamContactFields(
+  row: TeamRow,
+  contactMaps: AdminContactMaps,
+) {
+  return {
+    ...row.team,
+    notes: mapGetOrNull(contactMaps.noteByTeam, row.team.id),
+    adminPipelineStatus: mapGetOrNull(
+      contactMaps.pipelineStatusByTeam,
+      row.team.id,
+    ),
+    adminLastEmailSentAt: lastEmailSentAtOrNull(
+      contactMaps.contactStatusByTeam.get(row.team.id),
+    ),
+    ownerEmail: row.ownerEmail ?? null,
+    companyName: row.companyName ?? null,
+  };
+}
+
+function toAdminTeamWithStats(
+  row: TeamRow,
+  statCounts: AdminTeamStatCounts,
+  contactMaps: AdminContactMaps,
+) {
+  return {
+    ...withAdminTeamContactFields(row, contactMaps),
+    itemCount: countFromMap(statCounts.itemCountByTeam, row.team.id),
+    transactionCount: countFromMap(
+      statCounts.transactionCountByTeam,
+      row.team.id,
+    ),
+    memberCount: countFromMap(statCounts.memberCountByTeam, row.team.id),
+    teamRole: "admin",
+    canDeleteTeam: true,
+  };
+}
+
+function adminTeamSelect() {
+  return sqlite
     .select({
       team: teams,
       ownerEmail: users.email,
@@ -43,25 +111,45 @@ export async function getAdminTeamsWithStats(params: {
     .from(teams)
     .leftJoin(users, eq(teams.userId, users.id))
     .leftJoin(companies, eq(teams.companyId, companies.id));
+}
 
-  const rows: TeamRow[] = searchCondition
-    ? await baseQuery
-        .where(searchCondition)
-        .orderBy(desc(teams.createdAt))
-        .limit(params.pageSize)
-        .offset(offset)
-    : await baseQuery.orderBy(desc(teams.createdAt)).limit(params.pageSize).offset(offset);
-
-  const countQuery = sqlite.select({ count: count() }).from(teams).leftJoin(companies, eq(teams.companyId, companies.id));
-  const [countRow] = searchCondition
-    ? await countQuery.where(searchCondition)
-    : await countQuery;
-
-  const teamIds = rows.map((row) => row.team.id);
-  if (teamIds.length === 0) {
-    return { teams: [], total: countRow?.count ?? 0 };
+async function listAdminTeamRows(
+  searchCondition: SQL | undefined,
+  pageSize: number,
+  offset: number,
+): Promise<TeamRow[]> {
+  const baseQuery = adminTeamSelect();
+  if (searchCondition) {
+    return baseQuery
+      .where(searchCondition)
+      .orderBy(desc(teams.createdAt))
+      .limit(pageSize)
+      .offset(offset);
   }
+  return baseQuery
+    .orderBy(desc(teams.createdAt))
+    .limit(pageSize)
+    .offset(offset);
+}
 
+async function countAdminTeams(
+  searchCondition: SQL | undefined,
+): Promise<number> {
+  const countQuery = sqlite
+    .select({ count: count() })
+    .from(teams)
+    .leftJoin(companies, eq(teams.companyId, companies.id));
+  if (!searchCondition) {
+    const [countRow] = await countQuery;
+    return sqlCount(countRow);
+  }
+  const [countRow] = await countQuery.where(searchCondition);
+  return sqlCount(countRow);
+}
+
+async function loadAdminTeamStatCounts(
+  teamIds: number[],
+): Promise<AdminTeamStatCounts> {
   const [itemCounts, transactionCounts, memberCounts] = await Promise.all([
     sqlite
       .select({ teamId: items.teamId, count: count() })
@@ -76,36 +164,64 @@ export async function getAdminTeamsWithStats(params: {
     sqlite
       .select({ teamId: teamMembers.teamId, count: count() })
       .from(teamMembers)
-      .where(and(inArray(teamMembers.teamId, teamIds), eq(teamMembers.status, "active")))
+      .where(
+        and(
+          inArray(teamMembers.teamId, teamIds),
+          eq(teamMembers.status, "active"),
+        ),
+      )
       .groupBy(teamMembers.teamId),
   ]);
 
-  const itemCountByTeam = new Map(itemCounts.map((row) => [row.teamId, row.count]));
-  const transactionCountByTeam = new Map(
-    transactionCounts.map((row) => [row.teamId, row.count])
+  return {
+    itemCountByTeam: new Map(itemCounts.map((row) => [row.teamId, row.count])),
+    transactionCountByTeam: new Map(
+      transactionCounts.map((row) => [row.teamId, row.count]),
+    ),
+    memberCountByTeam: new Map(
+      memberCounts.map((row) => [row.teamId, row.count]),
+    ),
+  };
+}
+
+async function loadAdminContactMaps(
+  teamIds: number[],
+): Promise<AdminContactMaps> {
+  const [noteByTeam, pipelineStatusByTeam, contactStatusByTeam] =
+    await Promise.all([
+      getAdminTeamNotesByIds(teamIds),
+      getAdminTeamPipelineStatusesByIds(teamIds),
+      getAdminTeamContactStatusesByIds(teamIds),
+    ]);
+  return { noteByTeam, pipelineStatusByTeam, contactStatusByTeam };
+}
+
+export async function getAdminTeamsWithStats(params: {
+  page: number;
+  pageSize: number;
+  search?: string;
+}) {
+  const offset = (params.page - 1) * params.pageSize;
+  const searchCondition = buildSearchCondition(params.search);
+  const rows = await listAdminTeamRows(
+    searchCondition,
+    params.pageSize,
+    offset,
   );
-  const memberCountByTeam = new Map(memberCounts.map((row) => [row.teamId, row.count]));
-  const [noteByTeam, pipelineStatusByTeam, contactStatusByTeam] = await Promise.all([
-    getAdminTeamNotesByIds(teamIds),
-    getAdminTeamPipelineStatusesByIds(teamIds),
-    getAdminTeamContactStatusesByIds(teamIds),
-  ]);
+  const total = await countAdminTeams(searchCondition);
+  const teamIds = rows.map((row) => row.team.id);
+  if (teamIds.length === 0) {
+    return { teams: [], total };
+  }
+
+  const statCounts = await loadAdminTeamStatCounts(teamIds);
+  const contactMaps = await loadAdminContactMaps(teamIds);
 
   return {
-    teams: rows.map((row) => ({
-      ...row.team,
-      notes: noteByTeam.get(row.team.id) ?? null,
-      adminPipelineStatus: pipelineStatusByTeam.get(row.team.id) ?? null,
-      adminLastEmailSentAt: contactStatusByTeam.get(row.team.id)?.lastEmailSentAt ?? null,
-      ownerEmail: row.ownerEmail ?? null,
-      companyName: row.companyName ?? null,
-      itemCount: itemCountByTeam.get(row.team.id) || 0,
-      transactionCount: transactionCountByTeam.get(row.team.id) || 0,
-      memberCount: memberCountByTeam.get(row.team.id) || 0,
-      teamRole: "admin",
-      canDeleteTeam: true,
-    })),
-    total: countRow?.count ?? 0,
+    teams: rows.map((row) =>
+      toAdminTeamWithStats(row, statCounts, contactMaps),
+    ),
+    total,
   };
 }
 
@@ -114,29 +230,8 @@ export async function getAdminTeamsByIds(teamIds: number[]) {
     return [];
   }
 
-  const rows = await sqlite
-    .select({
-      team: teams,
-      ownerEmail: users.email,
-      companyName: companies.name,
-    })
-    .from(teams)
-    .leftJoin(users, eq(teams.userId, users.id))
-    .leftJoin(companies, eq(teams.companyId, companies.id))
-    .where(inArray(teams.id, teamIds));
+  const rows = await adminTeamSelect().where(inArray(teams.id, teamIds));
+  const contactMaps = await loadAdminContactMaps(teamIds);
 
-  const [noteByTeam, pipelineStatusByTeam, contactStatusByTeam] = await Promise.all([
-    getAdminTeamNotesByIds(teamIds),
-    getAdminTeamPipelineStatusesByIds(teamIds),
-    getAdminTeamContactStatusesByIds(teamIds),
-  ]);
-
-  return rows.map((row) => ({
-    ...row.team,
-    notes: noteByTeam.get(row.team.id) ?? null,
-    adminPipelineStatus: pipelineStatusByTeam.get(row.team.id) ?? null,
-    adminLastEmailSentAt: contactStatusByTeam.get(row.team.id)?.lastEmailSentAt ?? null,
-    ownerEmail: row.ownerEmail ?? null,
-    companyName: row.companyName ?? null,
-  }));
+  return rows.map((row) => withAdminTeamContactFields(row, contactMaps));
 }

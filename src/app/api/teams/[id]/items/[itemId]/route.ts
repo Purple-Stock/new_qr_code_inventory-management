@@ -14,52 +14,24 @@ import {
   getTeamItemDetails,
   updateTeamItem,
 } from "@/lib/services/items";
-import { ensureTeamHasActiveSubscription } from "@/lib/api-team-subscription";
+import {
+  ensureTeamHasActiveSubscription,
+  subscribedTeamItemGet,
+} from "@/lib/api-team-subscription";
 
 interface RouteParams {
   params: Promise<{ id: string; itemId: string }>;
 }
 
-// GET - Get a specific item
-export async function GET(request: NextRequest, { params }: RouteParams) {
-  try {
-    const { id, itemId: itemIdParam } = await params;
-    const { teamId, itemId } = parseRouteParamIds({
-      teamId: id,
-      itemId: itemIdParam,
-    });
+const parseTeamItemIds = <T extends Record<string, string>>(params: T) =>
+  parseRouteParamIds(params);
 
-    if (teamId === null || itemId === null) {
-      return errorResponse(
-        "Invalid team ID or item ID",
-        400,
-        ERROR_CODES.VALIDATION_ERROR
-      );
-    }
-
-    const access = await ensureTeamHasActiveSubscription({
-      teamId,
-      requestUserId: getUserIdFromRequest(request),
-    });
-    if (!access.ok) {
-      return access.response;
-    }
-
-    const result = await getTeamItemDetails({
-      teamId,
-      itemId,
-      requestUserId: access.requestUserId,
-    });
-    if (!result.ok) {
-      return serviceErrorResponse(result.error);
-    }
-
-    return successResponse({ item: result.data.item }, 200);
-  } catch (error) {
-    console.error("Error fetching item:", error);
-    return serviceErrorResponse(internalServiceError("An error occurred while fetching the item"));
-  }
-}
+export const GET = subscribedTeamItemGet(
+  parseTeamItemIds,
+  getTeamItemDetails,
+  (data) => ({ item: data.item }),
+  "An error occurred while fetching the item"
+);
 
 // PUT - Update an item
 export async function PUT(request: NextRequest, { params }: RouteParams) {

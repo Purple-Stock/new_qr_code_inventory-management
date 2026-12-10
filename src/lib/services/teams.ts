@@ -21,7 +21,12 @@ import {
   authorizeTeamAccess,
   authorizeTeamPermission,
 } from "@/lib/permissions";
-import { parseTeamCreatePayload, parseTeamUpdatePayload } from "@/lib/contracts/schemas";
+import {
+  parseTeamCreatePayload,
+  parseTeamUpdatePayload,
+  type TeamUpdatePayload,
+} from "@/lib/contracts/schemas";
+import { mapImageUploadError } from "@/lib/image-upload-error";
 import { uploadTeamLabelLogoToS3 } from "@/lib/services/item-images";
 import type { ServiceResult, TeamDto } from "@/lib/services/types";
 import {
@@ -71,12 +76,90 @@ function validateNoInPlaceCustomFieldKeyRename(params: {
   return null;
 }
 
-function mapImageUploadError(error: unknown): string {
-  const message = error instanceof Error ? error.message : "Image upload failed";
-  if (/accessdenied|forbidden|not authorized/i.test(message)) {
-    return "Image upload failed: S3 permission denied";
+type TeamWithStats = NonNullable<Awaited<ReturnType<typeof getTeamWithStats>>>;
+type TeamOnlyUpdateFields = Omit<TeamUpdatePayload, "companyName">;
+
+function mapTeamUpdateError(error: unknown) {
+  if (isUniqueConstraintError(error)) {
+    return conflictValidationServiceError("A team with this name already exists");
   }
-  return message || "Image upload failed";
+  return internalServiceError("An error occurred while updating the team");
+}
+
+function customFieldSchemaRenameError(
+  existingTeam: TeamWithStats,
+  nextSchema: TeamUpdatePayload["itemCustomFieldSchema"]
+): ServiceResult<null> {
+  const customFieldSchemaError = validateNoInPlaceCustomFieldKeyRename({
+    previousSchema: existingTeam.itemCustomFieldSchema ?? null,
+    nextSchema: nextSchema ?? null,
+  });
+  if (customFieldSchemaError) {
+    return {
+      ok: false,
+      error: validationServiceError(customFieldSchemaError),
+    };
+  }
+  return { ok: true, data: null };
+}
+
+async function uploadLabelLogoIfDataUrl(params: {
+  teamId: number;
+  logoUrl: string | null | undefined;
+  requestHost?: string | null;
+}): Promise<ServiceResult<string | null | undefined>> {
+  const logoUrl = params.logoUrl;
+  if (typeof logoUrl !== "string" || !logoUrl.startsWith("data:image/")) {
+    return { ok: true, data: logoUrl };
+  }
+  try {
+    const uploaded = await uploadTeamLabelLogoToS3({
+      teamId: params.teamId,
+      dataUrl: logoUrl,
+      runtimeHost: params.requestHost,
+    });
+    return { ok: true, data: uploaded };
+  } catch (error) {
+    return {
+      ok: false,
+      error: validationServiceError(mapImageUploadError(error)),
+    };
+  }
+}
+
+function teamPayloadWithLogo(
+  teamOnlyFields: TeamOnlyUpdateFields,
+  logoUrl: string | null | undefined
+): TeamOnlyUpdateFields {
+  return {
+    ...teamOnlyFields,
+    ...(logoUrl !== undefined ? { labelLogoUrl: logoUrl } : {}),
+  };
+}
+
+async function applyTeamUpdatePayload(params: {
+  teamId: number;
+  companyId: number | null;
+  companyName: string | undefined;
+  payloadWithLogo: TeamOnlyUpdateFields;
+}): Promise<ServiceResult<null>> {
+  if (params.companyName !== undefined) {
+    if (!params.companyId) {
+      return {
+        ok: false,
+        error: validationServiceError("Team is not linked to a company"),
+      };
+    }
+    await updateTeamAndCompanyLabelSettings(params.teamId, params.companyId, {
+      companyName: params.companyName,
+      team: params.payloadWithLogo,
+    });
+    return { ok: true, data: null };
+  }
+  if (Object.keys(params.payloadWithLogo).length > 0) {
+    await updateTeam(params.teamId, params.payloadWithLogo);
+  }
+  return { ok: true, data: null };
 }
 
 export async function createTeamForUser(params: {
@@ -223,54 +306,27 @@ export async function updateTeamDetails(
   }
 
   try {
-    const { companyName: _companyName, ...teamOnlyFields } = parsed.data;
-    const customFieldSchemaError = validateNoInPlaceCustomFieldKeyRename({
-      previousSchema: existingTeam.itemCustomFieldSchema ?? null,
-      nextSchema: parsed.data.itemCustomFieldSchema ?? null,
+    const schemaCheck = customFieldSchemaRenameError(
+      existingTeam,
+      parsed.data.itemCustomFieldSchema
+    );
+    if (!schemaCheck.ok) return schemaCheck;
+
+    const { companyName, ...teamOnlyFields } = parsed.data;
+    const logo = await uploadLabelLogoIfDataUrl({
+      teamId: params.teamId,
+      logoUrl: teamOnlyFields.labelLogoUrl,
+      requestHost: params.requestHost,
     });
-    if (customFieldSchemaError) {
-      return {
-        ok: false,
-        error: validationServiceError(customFieldSchemaError),
-      };
-    }
+    if (!logo.ok) return logo;
 
-    let logoUrl = teamOnlyFields.labelLogoUrl;
-    if (typeof logoUrl === "string" && logoUrl.startsWith("data:image/")) {
-      try {
-        logoUrl = await uploadTeamLabelLogoToS3({
-          teamId: params.teamId,
-          dataUrl: logoUrl,
-          runtimeHost: params.requestHost,
-        });
-      } catch (error) {
-        return {
-          ok: false,
-          error: validationServiceError(mapImageUploadError(error)),
-        };
-      }
-    }
-
-    const payloadWithLogo = {
-      ...teamOnlyFields,
-      ...(logoUrl !== undefined ? { labelLogoUrl: logoUrl } : {}),
-    };
-
-    if (parsed.data.companyName !== undefined) {
-      if (!existingTeam.companyId) {
-        return {
-          ok: false,
-          error: validationServiceError("Team is not linked to a company"),
-        };
-      }
-
-      await updateTeamAndCompanyLabelSettings(params.teamId, existingTeam.companyId, {
-        companyName: parsed.data.companyName,
-        team: payloadWithLogo,
-      });
-    } else if (Object.keys(payloadWithLogo).length > 0) {
-      await updateTeam(params.teamId, payloadWithLogo);
-    }
+    const applied = await applyTeamUpdatePayload({
+      teamId: params.teamId,
+      companyId: existingTeam.companyId,
+      companyName,
+      payloadWithLogo: teamPayloadWithLogo(teamOnlyFields, logo.data),
+    });
+    if (!applied.ok) return applied;
 
     const updatedWithStats = await getTeamWithStats(params.teamId);
     if (!updatedWithStats) {
@@ -282,16 +338,9 @@ export async function updateTeamDetails(
 
     return { ok: true, data: { team: toTeamDto(updatedWithStats) } };
   } catch (error: unknown) {
-    if (isUniqueConstraintError(error)) {
-      return {
-        ok: false,
-        error: conflictValidationServiceError("A team with this name already exists"),
-      };
-    }
-
     return {
       ok: false,
-      error: internalServiceError("An error occurred while updating the team"),
+      error: mapTeamUpdateError(error),
     };
   }
 }

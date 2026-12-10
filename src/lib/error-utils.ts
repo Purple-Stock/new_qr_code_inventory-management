@@ -39,11 +39,12 @@ function constraintErrorMatches(
   return constraintErrorMatches(record.cause, isMatch);
 }
 
+function textIncludesAny(value: string, markers: readonly string[]): boolean {
+  return markers.some((marker) => value.includes(marker));
+}
+
 function isUniqueConstraintText(value: string): boolean {
-  return (
-    value.includes("UNIQUE constraint") ||
-    value.includes("SQLITE_CONSTRAINT_UNIQUE")
-  );
+  return textIncludesAny(value, ["UNIQUE constraint", "SQLITE_CONSTRAINT_UNIQUE"]);
 }
 
 export function isUniqueConstraintError(error: unknown): boolean {
@@ -51,10 +52,10 @@ export function isUniqueConstraintError(error: unknown): boolean {
 }
 
 function isForeignKeyConstraintText(value: string): boolean {
-  return (
-    value.includes("FOREIGN KEY constraint") ||
-    value.includes("SQLITE_CONSTRAINT_FOREIGNKEY")
-  );
+  return textIncludesAny(value, [
+    "FOREIGN KEY constraint",
+    "SQLITE_CONSTRAINT_FOREIGNKEY",
+  ]);
 }
 
 export function isForeignKeyConstraintError(error: unknown): boolean {

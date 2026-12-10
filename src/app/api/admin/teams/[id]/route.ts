@@ -1,75 +1,28 @@
-import { type NextRequest } from "next/server";
-import { parseRouteParamId } from "@/lib/api-route";
-import { errorResponse, serviceErrorResponse, successResponse } from "@/lib/api-route";
-import { ERROR_CODES } from "@/lib/errors";
-import { getUserIdFromRequest } from "@/lib/permissions";
+import {
+  jsonFromService,
+  parseRouteParamId,
+  teamIdRoute,
+  type TeamIdRouteContext,
+} from "@/lib/api-route";
 import { deleteTeamAsSuperAdmin, updateTeamAsSuperAdmin } from "@/lib/services/admin";
-import { internalServiceError } from "@/lib/services/errors";
 
-type RouteContext = { params: Promise<{ id: string }> };
+const parseTeamRouteId = (value: string) => parseRouteParamId(value);
 
-export async function PUT(request: NextRequest, context: RouteContext) {
-  try {
-    const { id } = await context.params;
-    const teamId = parseRouteParamId(id);
-
-    if (teamId === null) {
-      return errorResponse("Invalid team ID", 400, ERROR_CODES.VALIDATION_ERROR);
-    }
-
-    const payload = await request.json().catch(() => null);
-    const result = await updateTeamAsSuperAdmin({
-      requestUserId: getUserIdFromRequest(request),
-      teamId,
-      payload,
-    });
-
-    if (!result.ok) {
-      return serviceErrorResponse(result.error);
-    }
-
-    return successResponse({
-      message: "Team updated successfully",
-      team: result.data.team,
-    });
-  } catch (error) {
-    console.error("Error updating admin team:", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return serviceErrorResponse(
-      internalServiceError(`An error occurred while updating the team: ${message}`)
-    );
-  }
+function teamUpdatedBody(data: { team: unknown }) {
+  return { message: "Team updated successfully", team: data.team };
 }
 
-export async function DELETE(request: NextRequest, context: RouteContext) {
-  try {
-    const { id } = await context.params;
-    const teamId = parseRouteParamId(id);
-
-    if (teamId === null) {
-      return errorResponse("Invalid team ID", 400, ERROR_CODES.VALIDATION_ERROR);
-    }
-
-    const payload = await request.json().catch(() => null);
-    const result = await deleteTeamAsSuperAdmin({
-      requestUserId: getUserIdFromRequest(request),
-      teamId,
-      payload,
-    });
-
-    if (!result.ok) {
-      return serviceErrorResponse(result.error);
-    }
-
-    return successResponse({
-      message: "Team deleted successfully",
-      teamId: result.data.teamId,
-    });
-  } catch (error) {
-    console.error("Error deleting admin team:", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return serviceErrorResponse(
-      internalServiceError(`An error occurred while deleting the team: ${message}`)
-    );
-  }
+function teamDeletedBody(data: { teamId: number }) {
+  return { message: "Team deleted successfully", teamId: data.teamId };
 }
+
+async function updateAdminTeam(ctx: TeamIdRouteContext) {
+  return jsonFromService(await updateTeamAsSuperAdmin({ requestUserId: ctx.requestUserId, teamId: ctx.teamId, payload: await ctx.request.json().catch(() => null) }), teamUpdatedBody);
+}
+
+async function deleteAdminTeam(ctx: TeamIdRouteContext) {
+  return jsonFromService(await deleteTeamAsSuperAdmin({ requestUserId: ctx.requestUserId, teamId: ctx.teamId, payload: await ctx.request.json().catch(() => null) }), teamDeletedBody);
+}
+
+export const PUT = teamIdRoute(parseTeamRouteId, "An error occurred while updating the team", updateAdminTeam, { includeErrorMessage: true });
+export const DELETE = teamIdRoute(parseTeamRouteId, "An error occurred while deleting the team", deleteAdminTeam, { includeErrorMessage: true });

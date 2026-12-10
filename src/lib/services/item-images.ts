@@ -182,24 +182,43 @@ function resolveAwsRegion(): string {
   );
 }
 
+function envOrAwsCredential(
+  s3Key: string,
+  awsKey: string,
+  runtimeHost?: string | null
+): string | undefined {
+  return resolveEnv(s3Key, runtimeHost) || process.env[awsKey]?.trim();
+}
+
+function withOptionalSessionToken(
+  accessKeyId: string,
+  secretAccessKey: string,
+  sessionToken: string | undefined
+): { accessKeyId: string; secretAccessKey: string; sessionToken?: string } {
+  if (!sessionToken) {
+    return { accessKeyId, secretAccessKey };
+  }
+  return { accessKeyId, secretAccessKey, sessionToken };
+}
+
 function resolveS3Credentials(runtimeHost?: string | null):
   | { accessKeyId: string; secretAccessKey: string; sessionToken?: string }
   | undefined {
-  const accessKeyId = resolveEnv("S3_ACCESS_KEY_ID", runtimeHost) || process.env.AWS_ACCESS_KEY_ID?.trim();
-  const secretAccessKey =
-    resolveEnv("S3_SECRET_ACCESS_KEY", runtimeHost) || process.env.AWS_SECRET_ACCESS_KEY?.trim();
-  const sessionToken =
-    resolveEnv("S3_SESSION_TOKEN", runtimeHost) || process.env.AWS_SESSION_TOKEN?.trim();
-
+  const accessKeyId = envOrAwsCredential("S3_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID", runtimeHost);
+  const secretAccessKey = envOrAwsCredential(
+    "S3_SECRET_ACCESS_KEY",
+    "AWS_SECRET_ACCESS_KEY",
+    runtimeHost
+  );
+  const sessionToken = envOrAwsCredential("S3_SESSION_TOKEN", "AWS_SESSION_TOKEN", runtimeHost);
   if (!accessKeyId || !secretAccessKey) {
     return undefined;
   }
+  return withOptionalSessionToken(accessKeyId, secretAccessKey, sessionToken);
+}
 
-  return {
-    accessKeyId,
-    secretAccessKey,
-    ...(sessionToken ? { sessionToken } : {}),
-  };
+function resolveS3Endpoint(): string | undefined {
+  return process.env.S3_ENDPOINT?.trim() || process.env.AWS_S3_ENDPOINT?.trim() || undefined;
 }
 
 function resolveAmplifyBranchName(): string {
@@ -252,8 +271,30 @@ function resolveHostedDefaultByDomain(
   return undefined;
 }
 
+function envValue(name: string): string | undefined {
+  const value = process.env[name]?.trim();
+  return value || undefined;
+}
+
+function resolveBranchScopedEnv(
+  key: string,
+  branch: string
+): string | undefined {
+  const branchScoped = envValue(`${key}_${branch}`);
+  if (branchScoped) {
+    return branchScoped;
+  }
+  if (branch === "DEVELOP") {
+    return envValue(`${key}_STAGING`);
+  }
+  if (branch === "MAIN") {
+    return envValue(`${key}_PROD`);
+  }
+  return undefined;
+}
+
 function resolveEnv(key: string, runtimeHost?: string | null): string | undefined {
-  const direct = process.env[key]?.trim();
+  const direct = envValue(key);
   if (direct) {
     return direct;
   }
@@ -263,25 +304,10 @@ function resolveEnv(key: string, runtimeHost?: string | null): string | undefine
     return undefined;
   }
 
-  const branchScoped = process.env[`${key}_${branch}`]?.trim();
-  if (branchScoped) {
-    return branchScoped;
-  }
-
-  if (branch === "DEVELOP") {
-    const value = process.env[`${key}_STAGING`]?.trim();
-    if (value) {
-      return value;
-    }
-  }
-  if (branch === "MAIN") {
-    const value = process.env[`${key}_PROD`]?.trim();
-    if (value) {
-      return value;
-    }
-  }
-
-  return resolveHostedDefaultByDomain(key, runtimeHost);
+  return (
+    resolveBranchScopedEnv(key, branch) ||
+    resolveHostedDefaultByDomain(key, runtimeHost)
+  );
 }
 
 function deriveBucketFromPublicBaseUrl(runtimeHost?: string | null): string | undefined {
@@ -327,93 +353,132 @@ function normalizeFolderSegment(value: string): string {
     .replace(/\s+/g, "-");
 }
 
-export function buildItemImageS3Key(params: {
+function utcDatePathSegments(now: Date): string[] {
+  return [
+    String(now.getUTCFullYear()),
+    String(now.getUTCMonth() + 1).padStart(2, "0"),
+    String(now.getUTCDate()).padStart(2, "0"),
+  ];
+}
+
+function datedObjectFileName(
+  now: Date,
+  randomToken: string | undefined,
+  extension: string
+): string {
+  const token = (randomToken || crypto.randomUUID()).slice(0, 12);
+  const suffix = extension.replace(/^\./, "");
+  return `${now.getTime()}-${token}.${suffix}`;
+}
+
+function buildDatedTeamObjectKey(params: {
   teamId: number;
+  folder: string;
   extension: string;
   runtimeHost?: string | null;
   now?: Date;
   randomToken?: string;
 }): string {
+  const now = params.now ?? new Date();
   const rootFolder = normalizeFolderSegment(
     resolveEnv("S3_ROOT_FOLDER", params.runtimeHost) || "purplestock"
-  );
-  const itemImagesFolder = normalizeFolderSegment(
-    resolveEnv("S3_ITEM_IMAGES_FOLDER", params.runtimeHost) || "item-images"
   );
   const envFolder = normalizeFolderSegment(
     resolveEnv("S3_ENV_FOLDER", params.runtimeHost) || process.env.NODE_ENV || "dev"
   );
-
-  const now = params.now ?? new Date();
-  const year = String(now.getUTCFullYear());
-  const month = String(now.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(now.getUTCDate()).padStart(2, "0");
-  const timestamp = now.getTime();
-  const randomToken = (params.randomToken || crypto.randomUUID()).slice(0, 12);
-  const extension = params.extension.replace(/^\./, "");
 
   return [
     rootFolder,
     envFolder,
     "teams",
     String(params.teamId),
-    itemImagesFolder,
-    year,
-    month,
-    day,
-    `${timestamp}-${randomToken}.${extension}`,
+    params.folder,
+    ...utcDatePathSegments(now),
+    datedObjectFileName(now, params.randomToken, params.extension),
   ].join("/");
+}
+
+type DatedTeamObjectKeyInput = {
+  teamId: number;
+  extension: string;
+  runtimeHost?: string | null;
+  now?: Date;
+  randomToken?: string;
+};
+
+function datedFolderFromEnv(
+  envName: string,
+  fallback: string,
+  runtimeHost?: string | null
+): string {
+  return normalizeFolderSegment(resolveEnv(envName, runtimeHost) || fallback);
+}
+
+function datedTeamObjectKey(
+  params: DatedTeamObjectKeyInput,
+  envName: string,
+  fallback: string
+): string {
+  return buildDatedTeamObjectKey({
+    ...params,
+    folder: datedFolderFromEnv(envName, fallback, params.runtimeHost),
+  });
+}
+
+export function buildItemImageS3Key(params: DatedTeamObjectKeyInput): string {
+  return datedTeamObjectKey(params, "S3_ITEM_IMAGES_FOLDER", "item-images");
 }
 
 const STORAGE_OBJECT_FOLDERS = new Set(["item-images", "team-label-logos"]);
 const STORAGE_OBJECT_SEGMENT = /^[A-Za-z0-9._-]+$/;
 
-export function parseStorageObjectKey(segments: string[]): string | null {
-  if (!Array.isArray(segments) || segments.length < 6) {
-    return null;
-  }
+function hasUnsafeStorageSegment(segments: string[]): boolean {
+  return segments.some(
+    (segment) => !segment || segment === "." || segment === ".."
+  );
+}
 
-  if (segments.some((segment) => !segment || segment === "." || segment === "..")) {
-    return null;
+function isTeamStorageObjectKey(segments: string[]): boolean {
+  if (segments.length < 6) {
+    return false;
   }
-
   if (segments[0] !== "purplestock") {
-    return null;
+    return false;
   }
-
   if (segments[1] !== "prod" && segments[1] !== "staging") {
-    return null;
+    return false;
   }
-
   if (segments[2] !== "teams" || !/^\d+$/.test(segments[3])) {
-    return null;
+    return false;
   }
-
   if (!STORAGE_OBJECT_FOLDERS.has(segments[4])) {
+    return false;
+  }
+  return segments.slice(5).every((segment) => STORAGE_OBJECT_SEGMENT.test(segment));
+}
+
+export function parseStorageObjectKey(segments: string[]): string | null {
+  if (!Array.isArray(segments) || hasUnsafeStorageSegment(segments)) {
     return null;
   }
-
-  if (segments.slice(5).some((segment) => !STORAGE_OBJECT_SEGMENT.test(segment))) {
+  if (!isTeamStorageObjectKey(segments)) {
     return null;
   }
-
   return segments.join("/");
 }
 
 function createObjectStoreClient(runtimeHost?: string | null): S3Client {
   const region = resolveAwsRegion();
-  const endpoint =
-    process.env.S3_ENDPOINT?.trim() || process.env.AWS_S3_ENDPOINT?.trim() || undefined;
+  const endpoint = resolveS3Endpoint();
   const forcePathStyle =
     (process.env.S3_FORCE_PATH_STYLE || process.env.AWS_S3_FORCE_PATH_STYLE) === "true";
+  const credentials = resolveS3Credentials(runtimeHost);
 
   return new S3Client({
     region,
     endpoint,
     forcePathStyle,
-    ...(resolveS3Credentials(runtimeHost)
-      ? { credentials: resolveS3Credentials(runtimeHost) }
-      : {}),
+    ...(credentials ? { credentials } : {}),
   });
 }
 
@@ -471,42 +536,89 @@ export async function getStoredObject(params: {
   }
 }
 
-export function buildTeamLabelLogoS3Key(params: {
-  teamId: number;
-  extension: string;
-  runtimeHost?: string | null;
-  now?: Date;
-  randomToken?: string;
-}): string {
-  const rootFolder = normalizeFolderSegment(
-    resolveEnv("S3_ROOT_FOLDER", params.runtimeHost) || "purplestock"
-  );
-  const teamLogosFolder = normalizeFolderSegment(
-    resolveEnv("S3_TEAM_LABEL_LOGOS_FOLDER", params.runtimeHost) || "team-label-logos"
-  );
-  const envFolder = normalizeFolderSegment(
-    resolveEnv("S3_ENV_FOLDER", params.runtimeHost) || process.env.NODE_ENV || "dev"
-  );
+export function buildTeamLabelLogoS3Key(params: DatedTeamObjectKeyInput): string {
+  return datedTeamObjectKey(params, "S3_TEAM_LABEL_LOGOS_FOLDER", "team-label-logos");
+}
 
-  const now = params.now ?? new Date();
-  const year = String(now.getUTCFullYear());
-  const month = String(now.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(now.getUTCDate()).padStart(2, "0");
-  const timestamp = now.getTime();
-  const randomToken = (params.randomToken || crypto.randomUUID()).slice(0, 12);
-  const extension = params.extension.replace(/^\./, "");
+function envFlag(name: string): string {
+  return process.env[name] || "";
+}
 
-  return [
-    rootFolder,
-    envFolder,
-    "teams",
-    String(params.teamId),
-    teamLogosFolder,
-    year,
-    month,
-    day,
-    `${timestamp}-${randomToken}.${extension}`,
-  ].join("/");
+function productionS3Diagnostics(runtimeHost?: string | null) {
+  return {
+    runtimeHost: runtimeHost || "",
+    awsBranch: envFlag("AWS_BRANCH"),
+    amplifyBranch: envFlag("AMPLIFY_BRANCH"),
+    hasS3Bucket: Boolean(process.env.S3_BUCKET),
+    hasS3BucketDevelop: Boolean(process.env.S3_BUCKET_DEVELOP),
+    hasS3BucketMain: Boolean(process.env.S3_BUCKET_MAIN),
+  };
+}
+
+function passthroughDataUrlIfS3Disabled(
+  runtimeHost: string | null | undefined,
+  dataUrl: string
+): string | null {
+  if (shouldUseS3(runtimeHost)) {
+    return null;
+  }
+  if (process.env.NODE_ENV !== "production") {
+    return dataUrl;
+  }
+  throw new Error(
+    `S3_BUCKET is required in production for image uploads | diagnostics=${JSON.stringify(productionS3Diagnostics(runtimeHost))}`
+  );
+}
+
+async function maybeCompressUploadBytes(
+  bytes: Uint8Array,
+  mimeType: string,
+  originalSize: number
+): Promise<Uint8Array> {
+  if (originalSize <= 1024 * 1024) {
+    return bytes;
+  }
+  return compressImage(bytes, mimeType, COMPRESSED_MAX_WIDTH, COMPRESSED_QUALITY);
+}
+
+function asError(err: unknown): Error {
+  if (err instanceof Error) {
+    return err;
+  }
+  return new Error(String(err));
+}
+
+async function delayUploadRetry(attempt: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, UPLOAD_RETRY_DELAY_MS * attempt));
+}
+
+async function putObjectWithRetries(params: {
+  client: S3Client;
+  bucket: string;
+  key: string;
+  body: Uint8Array;
+  contentType: string;
+}): Promise<void> {
+  let lastError: Error | null = null;
+  for (let attempt = 1; attempt <= UPLOAD_MAX_RETRIES; attempt++) {
+    try {
+      await params.client.send(
+        new PutObjectCommand({
+          Bucket: params.bucket,
+          Key: params.key,
+          Body: params.body,
+          ContentType: params.contentType,
+        })
+      );
+      return;
+    } catch (err) {
+      lastError = asError(err);
+      if (attempt < UPLOAD_MAX_RETRIES) {
+        await delayUploadRetry(attempt);
+      }
+    }
+  }
+  throw lastError;
 }
 
 async function uploadTeamImageToS3(params: {
@@ -520,80 +632,46 @@ async function uploadTeamImageToS3(params: {
   validateImageType(mimeType);
   validateImageSize(originalSize);
 
-  if (!shouldUseS3(params.runtimeHost)) {
-    if (process.env.NODE_ENV === "production") {
-      const diagnostics = {
-        runtimeHost: params.runtimeHost || "",
-        awsBranch: process.env.AWS_BRANCH || "",
-        amplifyBranch: process.env.AMPLIFY_BRANCH || "",
-        hasS3Bucket: Boolean(process.env.S3_BUCKET),
-        hasS3BucketDevelop: Boolean(process.env.S3_BUCKET_DEVELOP),
-        hasS3BucketMain: Boolean(process.env.S3_BUCKET_MAIN),
-      };
-      throw new Error(
-        `S3_BUCKET is required in production for image uploads | diagnostics=${JSON.stringify(diagnostics)}`
-      );
-    }
-    return params.dataUrl;
+  const passthrough = passthroughDataUrlIfS3Disabled(params.runtimeHost, params.dataUrl);
+  if (passthrough) {
+    return passthrough;
   }
 
   await validateImageDimensions(bytes);
 
   const bucket = resolveBucketName(params.runtimeHost)!;
-  const region = resolveAwsRegion();
-  const endpoint =
-    process.env.S3_ENDPOINT?.trim() || process.env.AWS_S3_ENDPOINT?.trim() || undefined;
-
-  let processedBytes = bytes;
-  if (originalSize > 1024 * 1024) {
-    processedBytes = await compressImage(bytes, mimeType, COMPRESSED_MAX_WIDTH, COMPRESSED_QUALITY);
-  }
-
   const key = params.keyBuilder({
     teamId: params.teamId,
     extension,
     runtimeHost: params.runtimeHost,
   });
 
-  const s3 = createObjectStoreClient(params.runtimeHost);
+  await putObjectWithRetries({
+    client: createObjectStoreClient(params.runtimeHost),
+    bucket,
+    key,
+    body: await maybeCompressUploadBytes(bytes, mimeType, originalSize),
+    contentType: mimeType,
+  });
 
-  let lastError: Error | null = null;
-  for (let attempt = 1; attempt <= UPLOAD_MAX_RETRIES; attempt++) {
-    try {
-      await s3.send(
-        new PutObjectCommand({
-          Bucket: bucket,
-          Key: key,
-          Body: processedBytes,
-          ContentType: mimeType,
-        })
-      );
-      return resolvePublicUrl({ bucket, region, endpoint, key });
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
-      if (attempt < UPLOAD_MAX_RETRIES) {
-        await new Promise((resolve) => setTimeout(resolve, UPLOAD_RETRY_DELAY_MS * attempt));
-      }
-    }
-  }
-
-  throw lastError;
-}
-
-export async function uploadItemImageToS3(input: UploadInput): Promise<string> {
-  return uploadTeamImageToS3({
-    teamId: input.teamId,
-    dataUrl: input.dataUrl,
-    runtimeHost: input.runtimeHost,
-    keyBuilder: buildItemImageS3Key,
+  return resolvePublicUrl({
+    bucket,
+    region: resolveAwsRegion(),
+    endpoint: resolveS3Endpoint(),
+    key,
   });
 }
 
-export async function uploadTeamLabelLogoToS3(input: UploadInput): Promise<string> {
-  return uploadTeamImageToS3({
-    teamId: input.teamId,
-    dataUrl: input.dataUrl,
-    runtimeHost: input.runtimeHost,
-    keyBuilder: buildTeamLabelLogoS3Key,
-  });
+function uploadWithKeyBuilder(
+  keyBuilder: (args: {
+    teamId: number;
+    extension: string;
+    runtimeHost?: string | null;
+  }) => string
+) {
+  return (input: UploadInput) =>
+    uploadTeamImageToS3({ ...input, keyBuilder });
 }
+
+export const uploadItemImageToS3 = uploadWithKeyBuilder(buildItemImageS3Key);
+export const uploadTeamLabelLogoToS3 = uploadWithKeyBuilder(buildTeamLabelLogoS3Key);

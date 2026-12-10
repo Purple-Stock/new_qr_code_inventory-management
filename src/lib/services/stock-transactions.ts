@@ -7,7 +7,10 @@ import { getErrorMessage } from "@/lib/error-utils";
 import { authorizeTeamPermission } from "@/lib/permissions";
 import { stockPermissionForTransactionType } from "@/lib/team-permissions";
 import { parseStockTransactionPayload } from "@/lib/contracts/schemas";
+import type { StockTransactionWritePayload } from "@/lib/contracts/stock-transaction-payload";
 import type { ServiceResult, StockTransactionDto } from "@/lib/services/types";
+import type { Item } from "@/db/schema";
+import type { TeamPermission } from "@/lib/team-permissions";
 import {
   authServiceError,
   internalServiceError,
@@ -25,6 +28,162 @@ import {
 } from "@/lib/db/item-stock-conflict-errors";
 import { deleteStockTransaction } from "@/lib/db/stock-transactions";
 import { toStockTransactionDto } from "@/lib/services/mappers";
+
+function ledgerLocationIds(payload: StockTransactionWritePayload): {
+  sourceLocationId: number | null;
+  destinationLocationId: number | null;
+} {
+  if (payload.transactionType === "stock_out") {
+    return {
+      sourceLocationId: payload.sourceLocationId ?? payload.locationId ?? null,
+      destinationLocationId: payload.destinationLocationId ?? null,
+    };
+  }
+  return {
+    sourceLocationId: payload.sourceLocationId ?? null,
+    destinationLocationId:
+      payload.destinationLocationId ?? payload.locationId ?? null,
+  };
+}
+
+async function authorizeTeamTransferDestination(params: {
+  sourceTeam: { companyId: number | null };
+  payload: StockTransactionWritePayload;
+  stockPermission: TeamPermission;
+  requestUserId: number | null;
+}): Promise<ServiceResult<null>> {
+  if (params.payload.destinationKind !== "team") {
+    return { ok: true, data: null };
+  }
+  const destinationTeamId = params.payload.destinationTeamId;
+  if (!destinationTeamId) {
+    return {
+      ok: false,
+      error: validationServiceError(
+        "Destination team is required for team transfer"
+      ),
+    };
+  }
+
+  const destinationTeam = await getTeamWithStats(destinationTeamId);
+  if (!destinationTeam) {
+    return {
+      ok: false,
+      error: validationServiceError("Destination team not found"),
+    };
+  }
+
+  if (
+    !params.sourceTeam.companyId ||
+    !destinationTeam.companyId ||
+    params.sourceTeam.companyId !== destinationTeam.companyId
+  ) {
+    return {
+      ok: false,
+      error: validationServiceError(
+        "Destination team must belong to the same company"
+      ),
+    };
+  }
+
+  const destinationAuth = await authorizeTeamPermission({
+    permission: params.stockPermission,
+    teamId: destinationTeamId,
+    requestUserId: params.requestUserId,
+  });
+  if (!destinationAuth.ok) {
+    return { ok: false, error: authServiceError(destinationAuth) };
+  }
+  return { ok: true, data: null };
+}
+
+function pickItemValue<K extends keyof Item>(
+  itemAfter: Item | null,
+  itemBefore: Item,
+  key: K
+): Item[K] {
+  if (!itemAfter) {
+    return itemBefore[key];
+  }
+  const afterValue = itemAfter[key];
+  if (afterValue == null) {
+    return itemBefore[key];
+  }
+  return afterValue;
+}
+
+function stockOrZero(value: number | null | undefined): number {
+  return value ?? 0;
+}
+
+function nextStockAfterWrite(itemBefore: Item, itemAfter: Item | null): number {
+  if (itemAfter && itemAfter.currentStock != null) {
+    return itemAfter.currentStock;
+  }
+  return stockOrZero(itemBefore.currentStock);
+}
+
+function lowStockAlertFields(itemBefore: Item, itemAfter: Item | null) {
+  return {
+    itemName: pickItemValue(itemAfter, itemBefore, "name"),
+    itemSku: pickItemValue(itemAfter, itemBefore, "sku"),
+    previousStock: stockOrZero(itemBefore.currentStock),
+    nextStock: nextStockAfterWrite(itemBefore, itemAfter),
+    minimumStock: pickItemValue(itemAfter, itemBefore, "minimumStock"),
+  };
+}
+
+async function notifyAfterStockWrite(params: {
+  teamId: number;
+  itemBefore: Item | null;
+  itemId: number;
+}): Promise<void> {
+  if (!params.itemBefore) {
+    return;
+  }
+  const itemAfter = await getItemById(params.itemId);
+  await notifyIfMinimumStockCrossed({
+    teamId: params.teamId,
+    ...lowStockAlertFields(params.itemBefore, itemAfter),
+  }).catch((error) => {
+    console.error("Low-stock alert failed", {
+      teamId: params.teamId,
+      error,
+    });
+  });
+}
+
+function mapCreateStockTransactionError(
+  error: unknown
+): ServiceResult<{ transaction: StockTransactionDto }> {
+  if (error instanceof ItemNotAtSourceLocationError) {
+    return {
+      ok: false,
+      error: itemNotAtSourceLocationServiceError(error.message),
+    };
+  }
+  if (error instanceof ItemStockAtAnotherLocationError) {
+    return {
+      ok: false,
+      error: itemStockAtAnotherLocationServiceError(error.message),
+    };
+  }
+  if (error instanceof ItemMaximumStockExceededError) {
+    return {
+      ok: false,
+      error: itemMaximumStockExceededServiceError(error.message),
+    };
+  }
+  return {
+    ok: false,
+    error: internalServiceError(
+      getErrorMessage(
+        error,
+        "An error occurred while creating stock transaction"
+      )
+    ),
+  };
+}
 
 export async function createTeamStockTransaction(params: {
   teamId: number;
@@ -74,49 +233,17 @@ export async function createTeamStockTransaction(params: {
     };
   }
 
+  const destinationAuth = await authorizeTeamTransferDestination({
+    sourceTeam: team,
+    payload,
+    stockPermission,
+    requestUserId: params.requestUserId,
+  });
+  if (!destinationAuth.ok) {
+    return destinationAuth;
+  }
+
   try {
-    if (payload.destinationKind === "team") {
-      const destinationTeamId = payload.destinationTeamId;
-      if (!destinationTeamId) {
-        return {
-          ok: false,
-          error: validationServiceError(
-            "Destination team is required for team transfer"
-          ),
-        };
-      }
-
-      const destinationTeam = await getTeamWithStats(destinationTeamId);
-      if (!destinationTeam) {
-        return {
-          ok: false,
-          error: validationServiceError("Destination team not found"),
-        };
-      }
-
-      if (
-        !team.companyId ||
-        !destinationTeam.companyId ||
-        team.companyId !== destinationTeam.companyId
-      ) {
-        return {
-          ok: false,
-          error: validationServiceError(
-            "Destination team must belong to the same company"
-          ),
-        };
-      }
-
-      const destinationAuth = await authorizeTeamPermission({
-        permission: stockPermission,
-        teamId: destinationTeamId,
-        requestUserId: params.requestUserId,
-      });
-      if (!destinationAuth.ok) {
-        return { ok: false, error: authServiceError(destinationAuth) };
-      }
-    }
-
     const itemBefore = await getItemById(payload.itemId);
     const transaction = await createStockTransaction({
       itemId: payload.itemId,
@@ -125,72 +252,25 @@ export async function createTeamStockTransaction(params: {
       quantity: payload.quantity,
       notes: payload.notes,
       userId: auth.user.id,
-      sourceLocationId:
-        payload.sourceLocationId ??
-        (payload.transactionType === "stock_out"
-          ? payload.locationId ?? null
-          : null),
-      destinationLocationId:
-        payload.destinationLocationId ??
-        (payload.transactionType === "stock_out"
-          ? null
-          : payload.locationId ?? null),
+      ...ledgerLocationIds(payload),
       destinationKind: payload.destinationKind,
       destinationLabel: payload.destinationLabel,
       destinationTeamId: payload.destinationTeamId,
       transferGroupId: payload.transferGroupId,
     });
 
-    const itemAfter = await getItemById(payload.itemId);
-    if (itemBefore) {
-      await notifyIfMinimumStockCrossed({
-        teamId: params.teamId,
-        itemName: itemAfter?.name ?? itemBefore.name,
-        itemSku: itemAfter?.sku ?? itemBefore.sku,
-        previousStock: itemBefore.currentStock ?? 0,
-        nextStock: itemAfter?.currentStock ?? itemBefore.currentStock ?? 0,
-        minimumStock: itemAfter?.minimumStock ?? itemBefore.minimumStock,
-      }).catch((error) => {
-        console.error("Low-stock alert failed", {
-          teamId: params.teamId,
-          error,
-        });
-      });
-    }
+    await notifyAfterStockWrite({
+      teamId: params.teamId,
+      itemBefore,
+      itemId: payload.itemId,
+    });
 
     return {
       ok: true,
       data: { transaction: toStockTransactionDto(transaction) },
     };
   } catch (error: unknown) {
-    if (error instanceof ItemNotAtSourceLocationError) {
-      return {
-        ok: false,
-        error: itemNotAtSourceLocationServiceError(error.message),
-      };
-    }
-    if (error instanceof ItemStockAtAnotherLocationError) {
-      return {
-        ok: false,
-        error: itemStockAtAnotherLocationServiceError(error.message),
-      };
-    }
-    if (error instanceof ItemMaximumStockExceededError) {
-      return {
-        ok: false,
-        error: itemMaximumStockExceededServiceError(error.message),
-      };
-    }
-
-    return {
-      ok: false,
-      error: internalServiceError(
-        getErrorMessage(
-          error,
-          "An error occurred while creating stock transaction"
-        )
-      ),
-    };
+    return mapCreateStockTransactionError(error);
   }
 }
 

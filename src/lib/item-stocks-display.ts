@@ -10,6 +10,78 @@ export type ItemStockBalanceRow = {
   quantity: number;
 };
 
+function hasPositiveStockQuantity(quantity: number): boolean {
+  return (quantity || 0) > 0;
+}
+
+function stocksForItem(
+  byItem: Map<number, ItemStockBalanceRow[]>,
+  itemId: number
+): ItemStockBalanceRow[] {
+  return byItem.get(itemId) ?? [];
+}
+
+function groupPositiveStocksByItem(
+  stocks: ItemStockBalanceRow[]
+): Map<number, ItemStockBalanceRow[]> {
+  const byItem = new Map<number, ItemStockBalanceRow[]>();
+  for (const stock of stocks) {
+    if (!hasPositiveStockQuantity(stock.quantity)) {
+      continue;
+    }
+    const list = stocksForItem(byItem, stock.itemId);
+    list.push(stock);
+    byItem.set(stock.itemId, list);
+  }
+  return byItem;
+}
+
+function catalogFallbackLocationName<T extends LocationBalanceItem>(
+  item: T,
+  locationNames: Map<number, string>
+): string | null {
+  if (item.locationId == null) {
+    return null;
+  }
+  return locationNames.get(item.locationId) ?? item.locationName ?? null;
+}
+
+function catalogItemWithoutBins<T extends LocationBalanceItem>(
+  item: T,
+  locationNames: Map<number, string>
+): T[] {
+  return [
+    {
+      ...item,
+      locationName: catalogFallbackLocationName(item, locationNames),
+    },
+  ];
+}
+
+function itemRowsFromStockBins<T extends LocationBalanceItem>(
+  item: T,
+  rows: ItemStockBalanceRow[],
+  locationNames: Map<number, string>
+): T[] {
+  return rows.map((row) => ({
+    ...item,
+    currentStock: row.quantity,
+    locationId: row.locationId,
+    locationName: locationNames.get(row.locationId) ?? null,
+  }));
+}
+
+function expandItemLocationRows<T extends LocationBalanceItem>(
+  item: T,
+  rows: ItemStockBalanceRow[],
+  locationNames: Map<number, string>
+): T[] {
+  if (rows.length === 0) {
+    return catalogItemWithoutBins(item, locationNames);
+  }
+  return itemRowsFromStockBins(item, rows, locationNames);
+}
+
 export function itemsWithLocationBalancesFromStocks<
   T extends LocationBalanceItem,
 >(
@@ -20,38 +92,10 @@ export function itemsWithLocationBalancesFromStocks<
   const locationNames = new Map(
     locations.map((location) => [location.id, location.name])
   );
-  const byItem = new Map<number, ItemStockBalanceRow[]>();
-  for (const stock of stocks) {
-    if ((stock.quantity || 0) <= 0) {
-      continue;
-    }
-    const list = byItem.get(stock.itemId) ?? [];
-    list.push(stock);
-    byItem.set(stock.itemId, list);
-  }
-
-  return items.flatMap((item) => {
-    const rows = byItem.get(item.id);
-    if (!rows?.length) {
-      return [
-        {
-          ...item,
-          locationName:
-            item.locationId == null
-              ? null
-              : (locationNames.get(item.locationId) ??
-                item.locationName ??
-                null),
-        },
-      ];
-    }
-    return rows.map((row) => ({
-      ...item,
-      currentStock: row.quantity,
-      locationId: row.locationId,
-      locationName: locationNames.get(row.locationId) ?? null,
-    }));
-  });
+  const byItem = groupPositiveStocksByItem(stocks);
+  return items.flatMap((item) =>
+    expandItemLocationRows(item, stocksForItem(byItem, item.id), locationNames)
+  );
 }
 
 export function uniqueCatalogItems<

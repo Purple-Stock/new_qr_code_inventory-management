@@ -2,60 +2,12 @@ import path from "path";
 import { promises as fs } from "fs";
 import { fileURLToPath } from "url";
 import { getDatabaseUrl } from "@/db/config";
-import { findUserById } from "@/lib/db/users";
-import { isSuperAdminUser } from "@/lib/db/super-admin";
-import { ERROR_CODES } from "@/lib/errors";
-import { internalServiceError, makeServiceError } from "@/lib/services/errors";
+import { internalServiceError } from "@/lib/services/errors";
+import { ensureSuperAdminAccess } from "@/lib/services/super-admin-access";
 import type { ServiceResult } from "@/lib/services/types";
 
 const currentFile = fileURLToPath(import.meta.url);
 const projectRoot = path.resolve(path.dirname(currentFile), "../../");
-
-function isEmailInSuperAdminAllowlist(email: string): boolean {
-  const raw = process.env.SUPER_ADMIN_EMAILS?.trim();
-  if (!raw) return false;
-  const set = new Set(
-    raw
-      .split(",")
-      .map((entry) => entry.trim().toLowerCase())
-      .filter((entry) => entry.length > 0)
-  );
-  return set.has(email.trim().toLowerCase());
-}
-
-async function ensureSuperAdminAccess(requestUserId: number | null) {
-  if (!requestUserId) {
-    return {
-      ok: false as const,
-      error: makeServiceError(401, ERROR_CODES.USER_NOT_AUTHENTICATED, "User not authenticated"),
-    };
-  }
-
-  const requestUser = await findUserById(requestUserId);
-  if (!requestUser) {
-    return {
-      ok: false as const,
-      error: makeServiceError(401, ERROR_CODES.USER_NOT_AUTHENTICATED, "User not authenticated"),
-    };
-  }
-
-  const hasSuperAdminAccess =
-    requestUser.role === "super_admin" ||
-    (await isSuperAdminUser(requestUser.id)) ||
-    isEmailInSuperAdminAllowlist(requestUser.email);
-  if (!hasSuperAdminAccess) {
-    return {
-      ok: false as const,
-      error: makeServiceError(
-        403,
-        ERROR_CODES.INSUFFICIENT_PERMISSIONS,
-        "Super admin access required"
-      ),
-    };
-  }
-
-  return { ok: true as const, data: requestUser };
-}
 
 function parseEnvValue(raw: string, key: string): string | null {
   const line = raw

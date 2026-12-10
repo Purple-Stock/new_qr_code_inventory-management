@@ -1,14 +1,176 @@
 import { sqlite } from "@/db/client";
 import { items, locations, stockTransactions } from "@/db/schema";
-import { and, eq } from "drizzle-orm";
-import type { Item } from "@/db/schema";
+import { and, eq, type SQL } from "drizzle-orm";
+import type { Item, ItemCustomFields } from "@/db/schema";
 import { insertOpeningItemStock } from "./item-stocks";
+import { findFirstEq } from "@/lib/db/sqlite-first";
 
-/**
- * Get all items for a team
- */
-export async function getTeamItems(
-  teamId: number
+type ItemInsertInput = {
+  name: string;
+  sku?: string | null;
+  barcode: string;
+  cost?: number | null;
+  price?: number | null;
+  itemType?: string | null;
+  brand?: string | null;
+  photoData?: string | null;
+  teamId: number;
+  locationId?: number | null;
+  initialQuantity?: number;
+  currentStock?: number;
+  minimumStock?: number;
+  maximumStock?: number | null;
+  customFields?: ItemCustomFields | null;
+};
+
+type ItemPatchInput = {
+  name?: string | null;
+  sku?: string | null;
+  barcode?: string | null;
+  cost?: number | null;
+  price?: number | null;
+  itemType?: string | null;
+  brand?: string | null;
+  photoData?: string | null;
+  locationId?: number | null;
+  minimumStock?: number;
+  maximumStock?: number | null;
+  customFields?: ItemCustomFields | null;
+};
+
+type ItemUpdateSet = {
+  name?: string | null;
+  sku?: string | null;
+  barcode?: string | null;
+  cost?: number | null;
+  price?: number | null;
+  itemType?: string | null;
+  brand?: string | null;
+  photoData?: string | null;
+  locationId?: number | null;
+  minimumStock?: number;
+  maximumStock?: number | null;
+  customFields?: ItemCustomFields | null;
+  updatedAt: Date;
+};
+
+const ITEM_NULLABLE_PATCH_KEYS = [
+  "name",
+  "sku",
+  "barcode",
+  "cost",
+  "price",
+  "itemType",
+  "brand",
+  "photoData",
+  "locationId",
+  "maximumStock",
+  "customFields",
+] as const;
+
+function orNull<T>(value: T | null | undefined): T | null {
+  return value || null;
+}
+
+function orZero(value: number | undefined): number {
+  return value || 0;
+}
+
+function currentStockValue(
+  current: number | undefined,
+  initial: number | undefined,
+): number {
+  return current ?? initial ?? 0;
+}
+
+function toItemInsertValues(entry: ItemInsertInput) {
+  return {
+    name: entry.name,
+    sku: orNull(entry.sku),
+    barcode: entry.barcode,
+    cost: orNull(entry.cost),
+    price: orNull(entry.price),
+    itemType: orNull(entry.itemType),
+    brand: orNull(entry.brand),
+    photoData: orNull(entry.photoData),
+    teamId: entry.teamId,
+    locationId: orNull(entry.locationId),
+    initialQuantity: orZero(entry.initialQuantity),
+    currentStock: currentStockValue(entry.currentStock, entry.initialQuantity),
+    minimumStock: orZero(entry.minimumStock),
+    maximumStock: entry.maximumStock ?? null,
+    customFields: entry.customFields ?? null,
+  };
+}
+
+function buildItemUpdatePatch(data: ItemPatchInput): ItemUpdateSet {
+  const patch: Record<string, unknown> = { updatedAt: new Date() };
+  for (const key of ITEM_NULLABLE_PATCH_KEYS) {
+    if (data[key] !== undefined) {
+      patch[key] = data[key] ?? null;
+    }
+  }
+  if (data.minimumStock !== undefined) {
+    patch.minimumStock = data.minimumStock ?? 0;
+  }
+  return patch as ItemUpdateSet;
+}
+
+function isCustomFieldRenamePair(fromKey: string, toKey: string): boolean {
+  return Boolean(fromKey.trim() && toKey.trim() && fromKey !== toKey);
+}
+
+function renameCustomFieldKeys(
+  customFields: ItemCustomFields,
+  entries: Array<[string, string]>,
+): ItemCustomFields | null {
+  let changed = false;
+  const nextCustomFields = { ...customFields };
+  for (const [fromKey, toKey] of entries) {
+    if (!(fromKey in nextCustomFields)) {
+      continue;
+    }
+
+    const originalValue = nextCustomFields[fromKey];
+    delete nextCustomFields[fromKey];
+    if (!(toKey in nextCustomFields)) {
+      nextCustomFields[toKey] = originalValue;
+    }
+    changed = true;
+  }
+  if (!changed) {
+    return null;
+  }
+  return nextCustomFields;
+}
+
+async function persistRenamedCustomFields(
+  teamItem: { id: number; customFields: ItemCustomFields | null },
+  entries: Array<[string, string]>,
+): Promise<void> {
+  if (!teamItem.customFields) {
+    return;
+  }
+
+  const nextCustomFields = renameCustomFieldKeys(
+    teamItem.customFields,
+    entries,
+  );
+  if (!nextCustomFields) {
+    return;
+  }
+
+  await sqlite
+    .update(items)
+    .set({
+      customFields: nextCustomFields,
+      updatedAt: new Date(),
+    })
+    .where(eq(items.id, teamItem.id));
+}
+
+async function itemsWithLocationName(
+  where: SQL | undefined,
 ): Promise<(Item & { locationName?: string | null })[]> {
   const teamItems = await sqlite
     .select({
@@ -17,7 +179,7 @@ export async function getTeamItems(
     })
     .from(items)
     .leftJoin(locations, eq(items.locationId, locations.id))
-    .where(eq(items.teamId, teamId));
+    .where(where);
 
   return teamItems.map((row) => ({
     ...row.item,
@@ -25,46 +187,28 @@ export async function getTeamItems(
   }));
 }
 
-/**
- * Get team items by barcode (exact match)
- */
+export async function getTeamItems(
+  teamId: number,
+): Promise<(Item & { locationName?: string | null })[]> {
+  return itemsWithLocationName(eq(items.teamId, teamId));
+}
+
 export async function getTeamItemsByBarcode(
   teamId: number,
-  barcode: string
+  barcode: string,
 ): Promise<(Item & { locationName?: string | null })[]> {
-  const teamItems = await sqlite
-    .select({
-      item: items,
-      locationName: locations.name,
-    })
-    .from(items)
-    .leftJoin(locations, eq(items.locationId, locations.id))
-    .where(and(eq(items.teamId, teamId), eq(items.barcode, barcode)));
-
-  return teamItems.map((row) => ({
-    ...row.item,
-    locationName: row.locationName || null,
-  }));
+  return itemsWithLocationName(and(eq(items.teamId, teamId), eq(items.barcode, barcode)));
 }
 
-/**
- * Get item by ID
- */
 export async function getItemById(itemId: number): Promise<Item | null> {
-  const [item] = await sqlite
-    .select()
-    .from(items)
-    .where(eq(items.id, itemId))
-    .limit(1);
-
-  return item || null;
+  return findFirstEq(items, items.id, itemId);
 }
 
 /**
  * Get item by ID with location name
  */
 export async function getItemByIdWithLocation(
-  itemId: number
+  itemId: number,
 ): Promise<(Item & { locationName?: string | null }) | null> {
   const [row] = await sqlite
     .select({
@@ -86,43 +230,11 @@ export async function getItemByIdWithLocation(
 /**
  * Create a new item
  */
-export async function createItem(data: {
-  name: string;
-  sku?: string | null;
-  barcode: string;
-  cost?: number | null;
-  price?: number | null;
-  itemType?: string | null;
-  brand?: string | null;
-  photoData?: string | null;
-  teamId: number;
-  locationId?: number | null;
-  initialQuantity?: number;
-  currentStock?: number;
-  minimumStock?: number;
-  maximumStock?: number | null;
-  customFields?: Record<string, string> | null;
-}): Promise<Item> {
+export async function createItem(data: ItemInsertInput): Promise<Item> {
   return sqlite.transaction(async (tx) => {
     const [item] = await tx
       .insert(items)
-      .values({
-        name: data.name,
-        sku: data.sku || null,
-        barcode: data.barcode,
-        cost: data.cost || null,
-        price: data.price || null,
-        itemType: data.itemType || null,
-        brand: data.brand || null,
-        photoData: data.photoData || null,
-        teamId: data.teamId,
-        locationId: data.locationId || null,
-        initialQuantity: data.initialQuantity || 0,
-        currentStock: data.currentStock ?? data.initialQuantity ?? 0,
-        minimumStock: data.minimumStock || 0,
-        maximumStock: data.maximumStock ?? null,
-        customFields: data.customFields ?? null,
-      })
+      .values(toItemInsertValues(data))
       .returning();
     await insertOpeningItemStock(tx, item);
     return item;
@@ -133,23 +245,7 @@ export async function createItem(data: {
  * Create many items in a single transaction.
  */
 export async function createItemsBulk(
-  data: Array<{
-    name: string;
-    sku?: string | null;
-    barcode: string;
-    cost?: number | null;
-    price?: number | null;
-    itemType?: string | null;
-    brand?: string | null;
-    photoData?: string | null;
-    teamId: number;
-    locationId?: number | null;
-    initialQuantity?: number;
-    currentStock?: number;
-    minimumStock?: number;
-    maximumStock?: number | null;
-    customFields?: Record<string, string> | null;
-  }>
+  data: ItemInsertInput[],
 ): Promise<Item[]> {
   if (data.length === 0) {
     return [];
@@ -161,23 +257,7 @@ export async function createItemsBulk(
     for (const entry of data) {
       const [item] = await tx
         .insert(items)
-        .values({
-          name: entry.name,
-          sku: entry.sku || null,
-          barcode: entry.barcode,
-          cost: entry.cost || null,
-          price: entry.price || null,
-          itemType: entry.itemType || null,
-          brand: entry.brand || null,
-          photoData: entry.photoData || null,
-          teamId: entry.teamId,
-          locationId: entry.locationId || null,
-          initialQuantity: entry.initialQuantity || 0,
-          currentStock: entry.currentStock ?? entry.initialQuantity ?? 0,
-          minimumStock: entry.minimumStock || 0,
-          maximumStock: entry.maximumStock ?? null,
-          customFields: entry.customFields ?? null,
-        })
+        .values(toItemInsertValues(entry))
         .returning();
       await insertOpeningItemStock(tx, item);
 
@@ -193,48 +273,11 @@ export async function createItemsBulk(
  */
 export async function updateItem(
   itemId: number,
-  data: {
-    name?: string | null;
-    sku?: string | null;
-    barcode?: string | null;
-    cost?: number | null;
-    price?: number | null;
-    itemType?: string | null;
-    brand?: string | null;
-    photoData?: string | null;
-    locationId?: number | null;
-    minimumStock?: number;
-    maximumStock?: number | null;
-    customFields?: Record<string, string> | null;
-  }
+  data: ItemPatchInput,
 ): Promise<Item> {
   const [item] = await sqlite
     .update(items)
-    .set({
-      ...(data.name !== undefined && { name: data.name ?? null }),
-      ...(data.sku !== undefined && { sku: data.sku ?? null }),
-      ...(data.barcode !== undefined && { barcode: data.barcode ?? null }),
-      ...(data.cost !== undefined && { cost: data.cost ?? null }),
-      ...(data.price !== undefined && { price: data.price ?? null }),
-      ...(data.itemType !== undefined && { itemType: data.itemType ?? null }),
-      ...(data.brand !== undefined && { brand: data.brand ?? null }),
-      ...(data.photoData !== undefined && {
-        photoData: data.photoData ?? null,
-      }),
-      ...(data.locationId !== undefined && {
-        locationId: data.locationId ?? null,
-      }),
-      ...(data.minimumStock !== undefined && {
-        minimumStock: data.minimumStock ?? 0,
-      }),
-      ...(data.maximumStock !== undefined && {
-        maximumStock: data.maximumStock ?? null,
-      }),
-      ...(data.customFields !== undefined && {
-        customFields: data.customFields ?? null,
-      }),
-      updatedAt: new Date(),
-    })
+    .set(buildItemUpdatePatch(data))
     .where(eq(items.id, itemId))
     .returning();
 
@@ -266,10 +309,10 @@ export async function deleteItem(itemId: number): Promise<void> {
 
 export async function renameTeamItemCustomFieldKeys(
   teamId: number,
-  renameMap: Record<string, string>
+  renameMap: Record<string, string>,
 ): Promise<void> {
-  const entries = Object.entries(renameMap).filter(
-    ([fromKey, toKey]) => fromKey.trim() && toKey.trim() && fromKey !== toKey
+  const entries = Object.entries(renameMap).filter(([fromKey, toKey]) =>
+    isCustomFieldRenamePair(fromKey, toKey),
   );
   if (entries.length === 0) {
     return;
@@ -281,34 +324,6 @@ export async function renameTeamItemCustomFieldKeys(
     .where(eq(items.teamId, teamId));
 
   for (const teamItem of teamItems) {
-    const customFields = teamItem.customFields;
-    if (!customFields) {
-      continue;
-    }
-
-    let changed = false;
-    const nextCustomFields = { ...customFields };
-    for (const [fromKey, toKey] of entries) {
-      if (!(fromKey in nextCustomFields)) {
-        continue;
-      }
-
-      const originalValue = nextCustomFields[fromKey];
-      delete nextCustomFields[fromKey];
-      if (!(toKey in nextCustomFields)) {
-        nextCustomFields[toKey] = originalValue;
-      }
-      changed = true;
-    }
-
-    if (changed) {
-      await sqlite
-        .update(items)
-        .set({
-          customFields: nextCustomFields,
-          updatedAt: new Date(),
-        })
-        .where(eq(items.id, teamItem.id));
-    }
+    await persistRenamedCustomFields(teamItem, entries);
   }
 }
