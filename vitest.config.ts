@@ -31,7 +31,8 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "./src"),
+      // cwd so mutator overlays under target/mutation-workers still load src.
+      "@": path.resolve(process.cwd(), "src"),
     },
   },
 });

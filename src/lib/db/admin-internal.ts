@@ -85,39 +85,47 @@ export async function getAdminTeamContactStatusesByIds(teamIds: number[]) {
   );
 }
 
-export async function upsertAdminTeamNote(params: {
-  teamId: number;
-  note: string | null;
-  updatedByUserId: number;
-}) {
-  await ensureAdminDatabaseReady();
+type AdminTeamKeyedTable = typeof adminTeamNotes | typeof adminTeamPipelineStatuses;
 
+async function upsertAdminTeamRow(
+  table: AdminTeamKeyedTable,
+  teamId: number,
+  extra: Record<string, unknown>,
+  updatedByUserId: number
+) {
+  await ensureAdminDatabaseReady();
   const now = new Date();
   const existing = await adminSqlite
-    .select({ id: adminTeamNotes.id })
-    .from(adminTeamNotes)
-    .where(eq(adminTeamNotes.teamId, params.teamId))
+    .select({ id: table.id })
+    .from(table)
+    .where(eq(table.teamId, teamId))
     .limit(1);
 
   if (existing.length > 0) {
     await adminSqlite
-      .update(adminTeamNotes)
-      .set({
-        note: params.note,
-        updatedByUserId: params.updatedByUserId,
-        updatedAt: now,
-      })
-      .where(eq(adminTeamNotes.teamId, params.teamId));
+      .update(table)
+      .set({ ...extra, updatedByUserId, updatedAt: now })
+      .where(eq(table.teamId, teamId));
     return;
   }
 
-  await adminSqlite.insert(adminTeamNotes).values({
-    teamId: params.teamId,
-    note: params.note,
-    updatedByUserId: params.updatedByUserId,
+  await adminSqlite.insert(table).values({
+    teamId,
+    ...extra,
+    updatedByUserId,
     createdAt: now,
     updatedAt: now,
-  });
+  } as never);
+}
+
+type UpsertAdminTeamNoteParams = {
+  teamId: number;
+  note: string | null;
+  updatedByUserId: number;
+};
+
+export async function upsertAdminTeamNote(params: UpsertAdminTeamNoteParams) {
+  return upsertAdminTeamRow(adminTeamNotes, params.teamId, { note: params.note }, params.updatedByUserId);
 }
 
 export async function insertAdminEmailCampaignLog(params: {
@@ -145,39 +153,14 @@ export async function insertAdminEmailCampaignLog(params: {
   });
 }
 
-export async function upsertAdminTeamPipelineStatus(params: {
+type UpsertAdminTeamPipelineParams = {
   teamId: number;
   status: AdminPipelineStatus;
   updatedByUserId: number;
-}) {
-  await ensureAdminDatabaseReady();
+};
 
-  const now = new Date();
-  const existing = await adminSqlite
-    .select({ id: adminTeamPipelineStatuses.id })
-    .from(adminTeamPipelineStatuses)
-    .where(eq(adminTeamPipelineStatuses.teamId, params.teamId))
-    .limit(1);
-
-  if (existing.length > 0) {
-    await adminSqlite
-      .update(adminTeamPipelineStatuses)
-      .set({
-        status: params.status,
-        updatedByUserId: params.updatedByUserId,
-        updatedAt: now,
-      })
-      .where(eq(adminTeamPipelineStatuses.teamId, params.teamId));
-    return;
-  }
-
-  await adminSqlite.insert(adminTeamPipelineStatuses).values({
-    teamId: params.teamId,
-    status: params.status,
-    updatedByUserId: params.updatedByUserId,
-    createdAt: now,
-    updatedAt: now,
-  });
+export async function upsertAdminTeamPipelineStatus(params: UpsertAdminTeamPipelineParams) {
+  return upsertAdminTeamRow(adminTeamPipelineStatuses, params.teamId, { status: params.status }, params.updatedByUserId);
 }
 
 export async function markAdminTeamEmailSent(params: {

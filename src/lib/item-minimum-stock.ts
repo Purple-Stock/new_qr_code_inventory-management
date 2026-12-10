@@ -1,3 +1,8 @@
+import {
+  formatStockBoundInput,
+  parseNonNegativeStockBound,
+} from "@/lib/item-stock-bound";
+
 export type ParsedMinimumStock =
   | { ok: true; value: number }
   | { ok: false };
@@ -5,27 +10,15 @@ export type ParsedMinimumStock =
 export type ItemStockBadgeTone = "out" | "low" | "ok";
 
 export function parseMinimumStockInput(raw: string): ParsedMinimumStock {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return { ok: true, value: 0 };
+  const parsed = parseNonNegativeStockBound(raw);
+  if (!parsed.ok) {
+    return parsed;
   }
-
-  const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    return { ok: false };
-  }
-
-  return { ok: true, value: parsed };
+  return { ok: true, value: parsed.value ?? 0 };
 }
 
-export function formatMinimumStockInput(
-  value: number | null | undefined
-): string {
-  if (value == null || value === 0) {
-    return "";
-  }
-
-  return String(value);
+export function formatMinimumStockInput(value: number | null | undefined): string {
+  return formatStockBoundInput(value, true);
 }
 
 export function crossedMinimumStockThreshold(params: {

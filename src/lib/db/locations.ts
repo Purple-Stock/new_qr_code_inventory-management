@@ -2,6 +2,7 @@ import { sqlite } from "@/db/client";
 import { locations } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import type { Location } from "@/db/schema";
+import { findFirstEq } from "@/lib/db/sqlite-first";
 
 /**
  * Get all locations for a team
@@ -15,17 +16,8 @@ export async function getTeamLocations(teamId: number): Promise<Location[]> {
   return teamLocations;
 }
 
-/**
- * Get location by ID
- */
 export async function getLocationById(locationId: number): Promise<Location | null> {
-  const [location] = await sqlite
-    .select()
-    .from(locations)
-    .where(eq(locations.id, locationId))
-    .limit(1);
-
-  return location || null;
+  return findFirstEq(locations, locations.id, locationId);
 }
 
 /**

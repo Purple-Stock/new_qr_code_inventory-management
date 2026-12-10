@@ -1,6 +1,8 @@
 import { sqlite } from "@/db/client";
 import { companies, companyMembers, users } from "@/db/schema";
 import { and, eq, inArray } from "drizzle-orm";
+import { buildUniqueCompanySlug } from "@/lib/db/company-slug";
+import { updateEqReturning } from "@/lib/db/sqlite-first";
 
 export async function getActiveCompanyIdForUser(userId: number): Promise<number | null> {
   const [membership] = await sqlite
@@ -18,52 +20,7 @@ export async function getActiveCompanyIdForUser(userId: number): Promise<number 
 }
 
 export async function updateCompanyName(companyId: number, name: string) {
-  const [updated] = await sqlite
-    .update(companies)
-    .set({
-      name,
-      updatedAt: new Date(),
-    })
-    .where(eq(companies.id, companyId))
-    .returning();
-
-  if (!updated) {
-    throw new Error("Company not found");
-  }
-
-  return updated;
-}
-
-function slugifyCompanyName(value: string): string {
-  return value
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 50);
-}
-
-async function buildUniqueCompanySlug(
-  tx: Parameters<Parameters<typeof sqlite.transaction>[0]>[0],
-  companyName: string
-): Promise<string> {
-  const baseSlug = slugifyCompanyName(companyName) || "company";
-
-  for (let suffix = 0; suffix < 1000; suffix += 1) {
-    const candidate = suffix === 0 ? baseSlug : `${baseSlug}-${suffix}`;
-    const [existing] = await tx
-      .select({ id: companies.id })
-      .from(companies)
-      .where(eq(companies.slug, candidate))
-      .limit(1);
-
-    if (!existing) {
-      return candidate;
-    }
-  }
-
-  return `${baseSlug}-${Date.now()}`;
+  return updateEqReturning(companies, companies.id, companyId, { name }, "Company not found");
 }
 
 function inferLegacyCompanyName(email: string | null | undefined, userId: number): string {

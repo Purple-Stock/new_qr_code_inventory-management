@@ -9,9 +9,10 @@ import {
   webhooks,
   companies,
 } from "@/db/schema";
-import { and, eq, count, inArray } from "drizzle-orm";
+import { and, count, eq, inArray } from "drizzle-orm";
 import type { Team } from "@/db/schema";
 import { hasAffectedRows } from "./mutation-result";
+import { countEq, findFirstEq, updateEqReturning } from "@/lib/db/sqlite-first";
 
 /**
  * Get all teams for a user
@@ -209,63 +210,28 @@ export async function getUserTeamsWithStats(userId: number) {
   });
 }
 
-/**
- * Update a team
- */
-export async function updateTeam(
-  teamId: number,
-  data: {
-    name?: string;
-    notes?: string | null;
-    labelCompanyInfo?: string | null;
-    labelLogoUrl?: string | null;
-    itemCustomFieldSchema?: { key: string; label: string; active: boolean }[] | null;
-  }
-): Promise<Team> {
-  const [updatedTeam] = await sqlite
-    .update(teams)
-    .set({
-      ...data,
-      updatedAt: new Date(),
-    })
-    .where(eq(teams.id, teamId))
-    .returning();
+type TeamPatch = {
+  name?: string;
+  notes?: string | null;
+  labelCompanyInfo?: string | null;
+  labelLogoUrl?: string | null;
+  itemCustomFieldSchema?: { key: string; label: string; active: boolean }[] | null;
+};
 
-  if (!updatedTeam) {
-    throw new Error("Team not found");
-  }
-
-  return updatedTeam;
+export async function updateTeam(teamId: number, data: TeamPatch) {
+  return updateTeamById(teamId, data);
 }
 
 export async function getTeamByStripeCustomerId(stripeCustomerId: string): Promise<Team | null> {
-  const [team] = await sqlite
-    .select()
-    .from(teams)
-    .where(eq(teams.stripeCustomerId, stripeCustomerId))
-    .limit(1);
-
-  return team ?? null;
+  return findFirstEq(teams, teams.stripeCustomerId, stripeCustomerId);
 }
 
-export async function updateTeamStripeCustomerId(
-  teamId: number,
-  stripeCustomerId: string
-): Promise<Team> {
-  const [updatedTeam] = await sqlite
-    .update(teams)
-    .set({
-      stripeCustomerId,
-      updatedAt: new Date(),
-    })
-    .where(eq(teams.id, teamId))
-    .returning();
+async function updateTeamById(teamId: number, values: Partial<typeof teams.$inferInsert>) {
+  return updateEqReturning(teams, teams.id, teamId, values, "Team not found");
+}
 
-  if (!updatedTeam) {
-    throw new Error("Team not found");
-  }
-
-  return updatedTeam;
+export async function updateTeamStripeCustomerId(teamId: number, stripeCustomerId: string) {
+  return updateTeamById(teamId, { stripeCustomerId });
 }
 
 export async function updateTeamStripeSubscription(
@@ -277,23 +243,7 @@ export async function updateTeamStripeSubscription(
     stripeCurrentPeriodEnd: Date | null;
   }
 ): Promise<Team> {
-  const [updatedTeam] = await sqlite
-    .update(teams)
-    .set({
-      stripeSubscriptionId: data.stripeSubscriptionId,
-      stripeSubscriptionStatus: data.stripeSubscriptionStatus,
-      stripePriceId: data.stripePriceId,
-      stripeCurrentPeriodEnd: data.stripeCurrentPeriodEnd,
-      updatedAt: new Date(),
-    })
-    .where(eq(teams.id, teamId))
-    .returning();
-
-  if (!updatedTeam) {
-    throw new Error("Team not found");
-  }
-
-  return updatedTeam;
+  return updateTeamById(teamId, data);
 }
 
 export async function activateTeamManualBilling(
@@ -303,56 +253,25 @@ export async function activateTeamManualBilling(
     stripeCurrentPeriodEnd: Date;
   }
 ): Promise<Team> {
-  const [updatedTeam] = await sqlite
-    .update(teams)
-    .set({
-      stripeSubscriptionId: null,
-      stripeSubscriptionStatus: data.stripeSubscriptionStatus,
-      stripePriceId: null,
-      stripeCurrentPeriodEnd: data.stripeCurrentPeriodEnd,
-      manualTrialEndsAt: null,
-      updatedAt: new Date(),
-    })
-    .where(eq(teams.id, teamId))
-    .returning();
-
-  if (!updatedTeam) {
-    throw new Error("Team not found");
-  }
-
-  return updatedTeam;
+  return updateTeamById(teamId, {
+    stripeSubscriptionId: null,
+    stripeSubscriptionStatus: data.stripeSubscriptionStatus,
+    stripePriceId: null,
+    stripeCurrentPeriodEnd: data.stripeCurrentPeriodEnd,
+    manualTrialEndsAt: null,
+  });
 }
 
 export async function countTeamsForCompany(companyId: number): Promise<number> {
-  const [row] = await sqlite
-    .select({ value: count() })
-    .from(teams)
-    .where(eq(teams.companyId, companyId));
-  return row?.value ?? 0;
+  return countEq(teams, teams.companyId, companyId);
 }
 
 /**
  * First-team signup trial. Does not increment manualTrialGrantsCount so
  * later admin grants still have their 3-slot budget.
  */
-export async function startSignupManualTrial(
-  teamId: number,
-  manualTrialEndsAt: Date
-): Promise<Team> {
-  const [updatedTeam] = await sqlite
-    .update(teams)
-    .set({
-      manualTrialEndsAt,
-      updatedAt: new Date(),
-    })
-    .where(eq(teams.id, teamId))
-    .returning();
-
-  if (!updatedTeam) {
-    throw new Error("Team not found");
-  }
-
-  return updatedTeam;
+export async function startSignupManualTrial(teamId: number, manualTrialEndsAt: Date) {
+  return updateTeamById(teamId, { manualTrialEndsAt });
 }
 
 export async function grantTeamManualTrial(
@@ -363,22 +282,7 @@ export async function grantTeamManualTrial(
     manualTrialLastGrantedAt: Date;
   }
 ): Promise<Team> {
-  const [updatedTeam] = await sqlite
-    .update(teams)
-    .set({
-      manualTrialEndsAt: data.manualTrialEndsAt,
-      manualTrialGrantsCount: data.manualTrialGrantsCount,
-      manualTrialLastGrantedAt: data.manualTrialLastGrantedAt,
-      updatedAt: new Date(),
-    })
-    .where(eq(teams.id, teamId))
-    .returning();
-
-  if (!updatedTeam) {
-    throw new Error("Team not found");
-  }
-
-  return updatedTeam;
+  return updateTeamById(teamId, data);
 }
 
 /**

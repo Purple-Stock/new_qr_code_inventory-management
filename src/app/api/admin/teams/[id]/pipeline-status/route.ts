@@ -1,47 +1,23 @@
-import { type NextRequest } from "next/server";
-import { getUserIdFromRequest } from "@/lib/permissions";
-import { errorResponse, parseRouteParamId, serviceErrorResponse, successResponse } from "@/lib/api-route";
-import { ERROR_CODES } from "@/lib/errors";
-import { internalServiceError } from "@/lib/services/errors";
+import {
+  jsonFromService,
+  parseRouteParamId,
+  teamIdRoute,
+  type TeamIdRouteContext,
+} from "@/lib/api-route";
 import { updateAdminTeamPipelineStatus } from "@/lib/services/admin";
 
-export async function PUT(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
-  try {
-    const { id } = await params;
-    const teamId = parseRouteParamId(id);
+const parseTeamRouteId = (value: string) => parseRouteParamId(value);
 
-    if (teamId === null) {
-      return errorResponse("Invalid team ID", 400, ERROR_CODES.VALIDATION_ERROR);
-    }
-
-    const body = await request.json();
-    const status = typeof body?.status === "string" ? body.status : "";
-
-    const result = await updateAdminTeamPipelineStatus({
-      requestUserId: getUserIdFromRequest(request),
-      teamId,
-      status,
-    });
-
-    if (!result.ok) {
-      return serviceErrorResponse(result.error);
-    }
-
-    return successResponse(
-      {
-        message: "Admin pipeline status updated successfully",
-        teamId: result.data.teamId,
-        status: result.data.status,
-      },
-      200
-    );
-  } catch (error) {
-    console.error("Error updating admin team pipeline status:", error);
-    return serviceErrorResponse(
-      internalServiceError("An error occurred while updating the admin team pipeline status")
-    );
-  }
+function statusFromBody(body: { status?: unknown }) {
+  return typeof body?.status === "string" ? body.status : "";
 }
+
+function adminPipelineBody(data: { teamId: number; status: string }) {
+  return { message: "Admin pipeline status updated successfully", teamId: data.teamId, status: data.status };
+}
+
+async function updatePipeline(ctx: TeamIdRouteContext) {
+  return jsonFromService(await updateAdminTeamPipelineStatus({ requestUserId: ctx.requestUserId, teamId: ctx.teamId, status: statusFromBody(await ctx.request.json()) }), adminPipelineBody);
+}
+
+export const PUT = teamIdRoute(parseTeamRouteId, "An error occurred while updating the admin team pipeline status", updatePipeline);

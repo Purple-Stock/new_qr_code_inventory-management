@@ -29,26 +29,24 @@ export function conflictValidationServiceError(error: string): ServiceError {
   return makeServiceError(409, ERROR_CODES.VALIDATION_ERROR, error);
 }
 
-export function itemNotAtSourceLocationServiceError(
-  error: string
-): ServiceError {
-  return makeServiceError(409, ERROR_CODES.ITEM_NOT_AT_SOURCE_LOCATION, error);
+function conflictServiceError(errorCode: ErrorCode, error: string): ServiceError {
+  return makeServiceError(409, errorCode, error);
 }
 
-export function itemStockAtAnotherLocationServiceError(
-  error: string
-): ServiceError {
-  return makeServiceError(
-    409,
-    ERROR_CODES.ITEM_STOCK_AT_ANOTHER_LOCATION,
-    error
-  );
+export function itemNotAtSourceLocationServiceError(error: string): ServiceError {
+  return conflictServiceError(ERROR_CODES.ITEM_NOT_AT_SOURCE_LOCATION, error);
 }
 
-export function itemMaximumStockExceededServiceError(
-  error: string
-): ServiceError {
-  return makeServiceError(409, ERROR_CODES.ITEM_MAXIMUM_STOCK_EXCEEDED, error);
+export function itemStockAtAnotherLocationServiceError(error: string): ServiceError {
+  return conflictServiceError(ERROR_CODES.ITEM_STOCK_AT_ANOTHER_LOCATION, error);
+}
+
+export function itemMaximumStockExceededServiceError(error: string): ServiceError {
+  return conflictServiceError(ERROR_CODES.ITEM_MAXIMUM_STOCK_EXCEEDED, error);
+}
+
+export function companyRequiredServiceError(): ServiceError {
+  return makeServiceError(400, ERROR_CODES.COMPANY_REQUIRED, "Team has no company");
 }
 
 export function notFoundServiceError(

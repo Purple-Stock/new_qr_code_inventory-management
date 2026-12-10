@@ -74,6 +74,37 @@ export const nextSort = <K extends string>(current: SortState<K>, key: K): SortS
   return { key, direction: "asc" };
 };
 
+const compareFilledSortValues = (
+  leftValue: string | number,
+  rightValue: string | number
+): number => {
+  if (typeof leftValue === "number" && typeof rightValue === "number") {
+    return leftValue - rightValue;
+  }
+  return compareText(String(leftValue), String(rightValue));
+};
+
+const compareSortValues = (
+  leftValue: string | number | null,
+  rightValue: string | number | null,
+  direction: SortDirection
+): number => {
+  if (!hasValue(leftValue) && !hasValue(rightValue)) {
+    return 0;
+  }
+  if (!hasValue(leftValue)) {
+    return 1;
+  }
+  if (!hasValue(rightValue)) {
+    return -1;
+  }
+  const result = compareFilledSortValues(leftValue, rightValue);
+  if (direction === "asc") {
+    return result;
+  }
+  return -result;
+};
+
 export const sortBy = <T, K extends string>(
   items: T[],
   sort: SortState<K>,
@@ -87,22 +118,11 @@ export const sortBy = <T, K extends string>(
     return items;
   }
 
-  return [...items].sort((left, right) => {
-    const leftValue = toComparable(getValue(left));
-    const rightValue = toComparable(getValue(right));
-    if (!hasValue(leftValue) && !hasValue(rightValue)) {
-      return 0;
-    }
-    if (!hasValue(leftValue)) {
-      return 1;
-    }
-    if (!hasValue(rightValue)) {
-      return -1;
-    }
-    const result =
-      typeof leftValue === "number" && typeof rightValue === "number"
-        ? leftValue - rightValue
-        : compareText(String(leftValue), String(rightValue));
-    return sort.direction === "asc" ? result : -result;
-  });
+  return [...items].sort((left, right) =>
+    compareSortValues(
+      toComparable(getValue(left)),
+      toComparable(getValue(right)),
+      sort.direction
+    )
+  );
 };

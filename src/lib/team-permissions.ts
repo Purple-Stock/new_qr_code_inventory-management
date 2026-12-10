@@ -95,24 +95,61 @@ export function parseStoredWritePermissions(
   }
 }
 
+function isPermissionOverrideRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  return !Array.isArray(value);
+}
+
+function applyQrOnlyOverride(result: PermissionOverrides, entry: boolean): void {
+  if (entry) {
+    result.qr_only = true;
+  }
+}
+
+function applyWriteOverride(
+  result: PermissionOverrides,
+  key: string,
+  entry: boolean
+): void {
+  if (!isTeamWritePermission(key) || entry) {
+    return;
+  }
+  result[key] = false;
+}
+
+function applyOverrideEntry(
+  result: PermissionOverrides,
+  key: string,
+  entry: unknown
+): void {
+  if (entry !== true && entry !== false) {
+    return;
+  }
+  if (key === "qr_only") {
+    applyQrOnlyOverride(result, entry);
+    return;
+  }
+  applyWriteOverride(result, key, entry);
+}
+
 export function sanitizePermissionOverrides(
   value: unknown
 ): PermissionOverrides | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!isPermissionOverrideRecord(value)) {
     return null;
   }
   const result: PermissionOverrides = {};
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (entry !== true && entry !== false) continue;
-    if (key === "qr_only") {
-      if (entry === true) result.qr_only = true;
-      continue;
-    }
-    if (isTeamWritePermission(key) && entry === false) {
-      result[key] = false;
-    }
+  for (const [key, entry] of Object.entries(value)) {
+    applyOverrideEntry(result, key, entry);
   }
-  return Object.keys(result).length === 0 ? null : result;
+  if (Object.keys(result).length === 0) {
+    return null;
+  }
+  return result;
 }
 
 export function parsePermissionOverridesJson(

@@ -9,6 +9,7 @@ import {
 import { ERROR_CODES } from "@/lib/errors";
 import { isTeamMemberRole } from "@/lib/permissions";
 import {
+  companyRequiredServiceError,
   makeServiceError,
   notFoundServiceError,
   validationServiceError,
@@ -22,18 +23,11 @@ import {
 export type { TeamMemberRoleAssignment };
 
 function teamMemberNotFoundError(): ServiceError {
-  return notFoundServiceError(
-    ERROR_CODES.TEAM_MEMBER_NOT_FOUND,
-    "Team member not found"
-  );
+  return notFoundServiceError(ERROR_CODES.TEAM_MEMBER_NOT_FOUND, "Team member not found");
 }
 
 function companyRequiredError(): ServiceError {
-  return makeServiceError(
-    400,
-    ERROR_CODES.COMPANY_REQUIRED,
-    "Team has no company"
-  );
+  return companyRequiredServiceError();
 }
 
 export function parseRequiredAssignment(

@@ -1,6 +1,5 @@
-import { findUserById } from "@/lib/db/users";
-import { isSuperAdminUser } from "@/lib/db/super-admin";
 import { ERROR_CODES } from "@/lib/errors";
+import { ensureSuperAdminAccess } from "@/lib/services/super-admin-access";
 import {
   activateTeamManualBilling as persistTeamManualBilling,
   grantTeamManualTrial as persistTeamManualTrial,
@@ -25,33 +24,11 @@ const MANUAL_TRIAL_DEFAULT_DAYS = 14;
 const MANUAL_TRIAL_MAX_GRANTS = 3;
 const MANUAL_TRIAL_COOLDOWN_DAYS = 90;
 
-function isEmailInSuperAdminAllowlist(email: string): boolean {
-  const raw = process.env.SUPER_ADMIN_EMAILS?.trim();
-  if (!raw) return false;
-  const allowlist = new Set(
-    raw
-      .split(",")
-      .map((entry) => entry.trim().toLowerCase())
-      .filter((entry) => entry.length > 0)
-  );
-  return allowlist.has(email.trim().toLowerCase());
-}
-
-async function hasSuperAdminBillingAccess(requestUserId: number | null): Promise<boolean> {
-  if (!requestUserId) {
-    return false;
-  }
-
-  const requestUser = await findUserById(requestUserId);
-  if (!requestUser) {
-    return false;
-  }
-
-  return (
-    requestUser.role === "super_admin" ||
-    (await isSuperAdminUser(requestUser.id)) ||
-    isEmailInSuperAdminAllowlist(requestUser.email)
-  );
+async function hasSuperAdminBillingAccess(
+  requestUserId: number | null
+): Promise<boolean> {
+  const access = await ensureSuperAdminAccess(requestUserId);
+  return access.ok;
 }
 
 export async function activateTeamManualBilling(params: {
@@ -135,6 +112,77 @@ export async function activateTeamManualBilling(params: {
   }
 }
 
+function currentManualTrialGrants(count: number | null | undefined): number {
+  return count ?? 0;
+}
+
+function manualTrialGrantLimitError(grantsCount: number) {
+  if (grantsCount < MANUAL_TRIAL_MAX_GRANTS) {
+    return null;
+  }
+  return makeServiceError(
+    409,
+    ERROR_CODES.VALIDATION_ERROR,
+    "Manual trial grant limit reached for this team"
+  );
+}
+
+function manualTrialCooldownError(lastGrantedAt: Date | null, now: Date) {
+  if (!lastGrantedAt) {
+    return null;
+  }
+  const nextAllowedAt = new Date(
+    lastGrantedAt.getTime() + MANUAL_TRIAL_COOLDOWN_DAYS * BILLING_DAY_IN_MS
+  );
+  if (now >= nextAllowedAt) {
+    return null;
+  }
+  return makeServiceError(
+    409,
+    ERROR_CODES.VALIDATION_ERROR,
+    "Manual trial cooldown is still active for this team"
+  );
+}
+
+async function persistGrantedManualTrial(params: {
+  teamId: number;
+  grantsCount: number;
+  now: Date;
+  durationDays: number;
+}): Promise<ServiceResult<{ manualTrialEndsAt: string; manualTrialGrantsCount: number }>> {
+  try {
+    const durationDays = params.durationDays || MANUAL_TRIAL_DEFAULT_DAYS;
+    const manualTrialEndsAt = new Date(
+      params.now.getTime() + durationDays * BILLING_DAY_IN_MS
+    );
+    const updatedTeam = await persistTeamManualTrial(params.teamId, {
+      manualTrialEndsAt,
+      manualTrialGrantsCount: params.grantsCount + 1,
+      manualTrialLastGrantedAt: params.now,
+    });
+    const persistedEndsAt = toBillingDate(updatedTeam.manualTrialEndsAt);
+    if (!persistedEndsAt) {
+      return {
+        ok: false,
+        error: internalServiceError("Failed to persist manual trial end date"),
+      };
+    }
+    return {
+      ok: true,
+      data: {
+        manualTrialEndsAt: persistedEndsAt.toISOString(),
+        manualTrialGrantsCount: updatedTeam.manualTrialGrantsCount,
+      },
+    };
+  } catch (error) {
+    console.error("Error granting team manual trial:", error);
+    return {
+      ok: false,
+      error: internalServiceError("Failed to grant manual trial"),
+    };
+  }
+}
+
 export async function grantTeamManualTrial(params: {
   teamId: number;
   requestUserId: number | null;
@@ -163,66 +211,23 @@ export async function grantTeamManualTrial(params: {
   }
 
   const now = new Date();
-  const lastGrantedAt = toBillingDate(team.manualTrialLastGrantedAt);
-  const manualTrialGrantsCount = team.manualTrialGrantsCount ?? 0;
-
-  if (manualTrialGrantsCount >= MANUAL_TRIAL_MAX_GRANTS) {
-    return {
-      ok: false,
-      error: makeServiceError(
-        409,
-        ERROR_CODES.VALIDATION_ERROR,
-        "Manual trial grant limit reached for this team"
-      ),
-    };
+  const grantsCount = currentManualTrialGrants(team.manualTrialGrantsCount);
+  const limitError = manualTrialGrantLimitError(grantsCount);
+  if (limitError) {
+    return { ok: false, error: limitError };
+  }
+  const cooldownError = manualTrialCooldownError(
+    toBillingDate(team.manualTrialLastGrantedAt),
+    now
+  );
+  if (cooldownError) {
+    return { ok: false, error: cooldownError };
   }
 
-  if (lastGrantedAt) {
-    const nextAllowedAt = new Date(
-      lastGrantedAt.getTime() + MANUAL_TRIAL_COOLDOWN_DAYS * BILLING_DAY_IN_MS
-    );
-    if (now < nextAllowedAt) {
-      return {
-        ok: false,
-        error: makeServiceError(
-          409,
-          ERROR_CODES.VALIDATION_ERROR,
-          "Manual trial cooldown is still active for this team"
-        ),
-      };
-    }
-  }
-
-  try {
-    const durationDays = parsed.data.durationDays || MANUAL_TRIAL_DEFAULT_DAYS;
-    const manualTrialEndsAt = new Date(now.getTime() + durationDays * BILLING_DAY_IN_MS);
-
-    const updatedTeam = await persistTeamManualTrial(team.id, {
-      manualTrialEndsAt,
-      manualTrialGrantsCount: manualTrialGrantsCount + 1,
-      manualTrialLastGrantedAt: now,
-    });
-
-    const persistedEndsAt = toBillingDate(updatedTeam.manualTrialEndsAt);
-    if (!persistedEndsAt) {
-      return {
-        ok: false,
-        error: internalServiceError("Failed to persist manual trial end date"),
-      };
-    }
-
-    return {
-      ok: true,
-      data: {
-        manualTrialEndsAt: persistedEndsAt.toISOString(),
-        manualTrialGrantsCount: updatedTeam.manualTrialGrantsCount,
-      },
-    };
-  } catch (error) {
-    console.error("Error granting team manual trial:", error);
-    return {
-      ok: false,
-      error: internalServiceError("Failed to grant manual trial"),
-    };
-  }
+  return persistGrantedManualTrial({
+    teamId: team.id,
+    grantsCount,
+    now,
+    durationDays: parsed.data.durationDays,
+  });
 }

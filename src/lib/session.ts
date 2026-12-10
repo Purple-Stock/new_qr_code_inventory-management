@@ -5,6 +5,7 @@ import {
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_SECONDS,
 } from "@/lib/session-secret";
+import { sessionTokenParts } from "@/lib/session-token-parts";
 
 export { SESSION_COOKIE_NAME };
 
@@ -36,30 +37,38 @@ export function createSessionToken(userId: number): string {
   return `${encodedPayload}.${signature}`;
 }
 
-export function verifySessionToken(token: string): SessionPayload | null {
-  const [encodedPayload, signature] = token.split(".");
-  if (!encodedPayload || !signature) {
-    return null;
-  }
-
-  const expectedSignature = sign(encodedPayload);
-  if (!safeEqual(signature, expectedSignature)) {
-    return null;
-  }
-
+function parseSessionPayload(encodedPayload: string): SessionPayload | null {
   try {
     const json = Buffer.from(encodedPayload, "base64url").toString("utf8");
-    const payload = JSON.parse(json) as SessionPayload;
-    if (!payload?.userId || !payload?.exp) {
-      return null;
-    }
-    if (payload.exp < Math.floor(Date.now() / 1000)) {
-      return null;
-    }
-    return payload;
+    return JSON.parse(json) as SessionPayload;
   } catch {
     return null;
   }
+}
+
+function isLiveSessionPayload(payload: SessionPayload): boolean {
+  if (!payload.userId || !payload.exp) {
+    return false;
+  }
+  return payload.exp >= Math.floor(Date.now() / 1000);
+}
+
+export function verifySessionToken(token: string): SessionPayload | null {
+  const parts = sessionTokenParts(token);
+  if (!parts) {
+    return null;
+  }
+  if (!safeEqual(parts.signature, sign(parts.encodedPayload))) {
+    return null;
+  }
+  const payload = parseSessionPayload(parts.encodedPayload);
+  if (!payload) {
+    return null;
+  }
+  if (!isLiveSessionPayload(payload)) {
+    return null;
+  }
+  return payload;
 }
 
 export function getUserIdFromSessionToken(token: string | undefined): number | null {

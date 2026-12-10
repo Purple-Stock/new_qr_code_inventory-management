@@ -20,23 +20,31 @@ type ParseAssignmentResult =
   | { ok: true; data: TeamMemberRoleAssignment }
   | { ok: false; error: string };
 
+function isAbsentRoleId(value: unknown): boolean {
+  return value === undefined || value === null || value === "";
+}
+
+function asPositiveInt(value: number): number | null {
+  if (!Number.isInteger(value) || value <= 0) {
+    return null;
+  }
+  return value;
+}
+
 function parseCustomRoleId(value: unknown): {
   present: boolean;
   id: number | null;
 } {
-  if (value === undefined || value === null || value === "") {
+  if (isAbsentRoleId(value)) {
     return { present: false, id: null };
   }
-  if (typeof value === "number" && Number.isInteger(value) && value > 0) {
-    return { present: true, id: value };
+  if (typeof value === "number") {
+    return { present: true, id: asPositiveInt(value) };
   }
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
-    if (Number.isInteger(parsed) && parsed > 0) {
-      return { present: true, id: parsed };
-    }
+  if (typeof value !== "string" || value.trim() === "") {
+    return { present: true, id: null };
   }
-  return { present: true, id: null };
+  return { present: true, id: asPositiveInt(Number(value)) };
 }
 
 function customAssignment(customRoleId: number): TeamMemberRoleAssignment {

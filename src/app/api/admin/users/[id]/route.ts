@@ -1,76 +1,31 @@
-import { type NextRequest } from "next/server";
-import { parseRouteParamId } from "@/lib/api-route";
-import { errorResponse, serviceErrorResponse, successResponse } from "@/lib/api-route";
-import { ERROR_CODES } from "@/lib/errors";
-import { getUserIdFromRequest } from "@/lib/permissions";
+import {
+  jsonFromService,
+  parseRouteParamId,
+  teamIdRoute,
+  type TeamIdRouteContext,
+} from "@/lib/api-route";
 import {
   deleteUserAsSuperAdmin,
   updateUserAsSuperAdmin,
 } from "@/lib/services/admin";
-import { internalServiceError } from "@/lib/services/errors";
 
-type RouteContext = { params: Promise<{ id: string }> };
+const parseUserRouteId = (value: string) => parseRouteParamId(value);
 
-export async function PUT(request: NextRequest, context: RouteContext) {
-  try {
-    const { id } = await context.params;
-    const userId = parseRouteParamId(id);
-
-    if (userId === null) {
-      return errorResponse("Invalid user ID", 400, ERROR_CODES.VALIDATION_ERROR);
-    }
-
-    const payload = await request.json().catch(() => null);
-    const result = await updateUserAsSuperAdmin({
-      requestUserId: getUserIdFromRequest(request),
-      userId,
-      payload,
-    });
-
-    if (!result.ok) {
-      return serviceErrorResponse(result.error);
-    }
-
-    return successResponse({
-      message: "User updated successfully",
-      user: result.data.user,
-    });
-  } catch (error) {
-    console.error("Error updating admin user:", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return serviceErrorResponse(
-      internalServiceError(`An error occurred while updating the user: ${message}`)
-    );
-  }
+function userUpdatedBody(data: { user: unknown }) {
+  return { message: "User updated successfully", user: data.user };
 }
 
-export async function DELETE(_request: NextRequest, context: RouteContext) {
-  try {
-    const { id } = await context.params;
-    const userId = parseRouteParamId(id);
-
-    if (userId === null) {
-      return errorResponse("Invalid user ID", 400, ERROR_CODES.VALIDATION_ERROR);
-    }
-
-    const result = await deleteUserAsSuperAdmin({
-      requestUserId: getUserIdFromRequest(_request),
-      userId,
-    });
-
-    if (!result.ok) {
-      return serviceErrorResponse(result.error);
-    }
-
-    return successResponse({
-      message: "User deleted successfully",
-      userId: result.data.userId,
-    });
-  } catch (error) {
-    console.error("Error deleting admin user:", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return serviceErrorResponse(
-      internalServiceError(`An error occurred while deleting the user: ${message}`)
-    );
-  }
+function userDeletedBody(data: { userId: number }) {
+  return { message: "User deleted successfully", userId: data.userId };
 }
+
+async function updateAdminUser(ctx: TeamIdRouteContext) {
+  return jsonFromService(await updateUserAsSuperAdmin({ requestUserId: ctx.requestUserId, userId: ctx.teamId, payload: await ctx.request.json().catch(() => null) }), userUpdatedBody);
+}
+
+async function deleteAdminUser(ctx: TeamIdRouteContext) {
+  return jsonFromService(await deleteUserAsSuperAdmin({ requestUserId: ctx.requestUserId, userId: ctx.teamId }), userDeletedBody);
+}
+
+export const PUT = teamIdRoute(parseUserRouteId, "An error occurred while updating the user", updateAdminUser, { invalidId: "Invalid user ID", includeErrorMessage: true });
+export const DELETE = teamIdRoute(parseUserRouteId, "An error occurred while deleting the user", deleteAdminUser, { invalidId: "Invalid user ID", includeErrorMessage: true });
