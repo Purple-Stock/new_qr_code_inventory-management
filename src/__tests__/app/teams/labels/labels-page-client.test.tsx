@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import LabelsPageClient from "@/app/teams/[id]/labels/_components/LabelsPageClient";
+import { getLabelPreviewSheetStyle } from "@/app/teams/[id]/labels/_components/LabelPreviewModal";
 import QRCode from "qrcode";
 
 const saveSpy = vi.fn();
@@ -63,6 +64,7 @@ vi.mock("@/lib/i18n", () => ({
       common: {
         tutorial: "Tutorial",
         loading: "Loading",
+        close: "Close",
         page: "Página",
         of: "de",
         next: "Próximo",
@@ -310,6 +312,93 @@ describe("LabelsPageClient", () => {
     expect(screen.getByText("Real size")).toBeInTheDocument();
     const previewSheet = screen.getByTestId("label-preview-sheet");
     expect(previewSheet).toHaveStyle({ width: "10cm", height: "15cm" });
+  });
+
+  it("opens the preview as a full-height sheet with a scrollable label viewport", () => {
+    render(<LabelsPageClient initialTeam={team as any} initialItems={items as any} />);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Preview label" })[0]);
+
+    const overlay = screen.getByTestId("label-preview-overlay");
+    const dialog = screen.getByRole("dialog", { name: "Label preview" });
+    const viewport = screen.getByTestId("label-preview-viewport");
+    const sheet = screen.getByTestId("label-preview-sheet");
+
+    expect(overlay.className).toMatch(/\bp-0\b/);
+    expect(dialog.className).toMatch(/h-dvh/);
+    expect(viewport).toContainElement(sheet);
+    expect(viewport.className).toMatch(/overflow-auto/);
+    expect(viewport.className).toMatch(/min-h-0/);
+    expect(viewport.className).toMatch(/flex-1/);
+  });
+
+  it("shows selected content as wrapping chips instead of a truncated line", () => {
+    render(<LabelsPageClient initialTeam={team as any} initialItems={items as any} />);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Preview label" })[0]);
+
+    const chips = screen.getAllByTestId("label-preview-content-chip");
+    expect(chips.map((chip) => chip.textContent)).toEqual([
+      "Include QR",
+      "Include item name",
+      "Include SKU",
+    ]);
+    expect(screen.queryByText(/Include QR • Include item name/)).not.toBeInTheDocument();
+  });
+
+  it("closes the preview from an accessible close button", () => {
+    render(<LabelsPageClient initialTeam={team as any} initialItems={items as any} />);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Preview label" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    expect(screen.queryByRole("dialog", { name: "Label preview" })).not.toBeInTheDocument();
+  });
+
+  it("lets the user fit the preview to the screen while keeping real-size dimensions available", () => {
+    render(<LabelsPageClient initialTeam={team as any} initialItems={items as any} />);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Preview label" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Fit to screen" }));
+
+    expect(screen.getByTestId("label-preview-viewport")).toHaveAttribute(
+      "data-preview-scale",
+      "fit"
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Real size" }));
+
+    expect(screen.getByTestId("label-preview-viewport")).toHaveAttribute(
+      "data-preview-scale",
+      "real"
+    );
+    expect(screen.getByTestId("label-preview-sheet")).toHaveStyle({
+      width: "10cm",
+      height: "15cm",
+    });
+  });
+
+  it("fits the sheet to the viewport while keeping the label aspect ratio", () => {
+    expect(getLabelPreviewSheetStyle("fit", 10, 15)).toEqual({
+      width: "min(100%, calc(100cqh * 10 / 15))",
+      height: "auto",
+      maxWidth: "100%",
+      maxHeight: "100%",
+      aspectRatio: "10 / 15",
+    });
+
+    render(<LabelsPageClient initialTeam={team as any} initialItems={items as any} />);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Preview label" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Fit to screen" }));
+
+    const viewport = screen.getByTestId("label-preview-viewport");
+    expect(viewport).toHaveAttribute("data-preview-scale", "fit");
+    expect(viewport.className).toMatch(/\[container-type:size\]/);
+    expect(screen.getByTestId("label-preview-sheet")).toHaveStyle({
+      maxWidth: "100%",
+      maxHeight: "100%",
+    });
   });
 
   it("generates PDF without QR code when QR option is disabled", async () => {
