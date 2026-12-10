@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast-simple";
 import { useTranslation } from "@/lib/i18n";
 import { TeamLayout } from "@/components/shared/TeamLayout";
+import { LoadingSpinner } from "@/components/shared/PageStatus";
 import { SortableHeader } from "@/components/shared/SortableHeader";
 import { TablePager } from "@/components/shared/TablePager";
 import { BarcodeScannerModal } from "@/components/BarcodeScannerModal";
@@ -256,7 +257,7 @@ export function ScanPageClient({
           >
             <div className="flex items-start gap-2 sm:gap-3">
               {scanState === "loading" ? (
-                <div className="h-4 w-4 mt-0.5 rounded-full border-2 border-hairline border-t-brand animate-spin" />
+                <LoadingSpinner className="mt-0.5 h-4 w-4" />
               ) : null}
               {scanState === "success" ? (
                 <CheckCircle2 className="h-4 w-4 mt-0.5 text-positive" />
@@ -402,7 +403,7 @@ export function ScanPageClient({
       {isLoading ? (
         <div className="fixed inset-0 z-50 bg-white/85 backdrop-blur-[1px] flex items-center justify-center">
           <div className="flex flex-col items-center gap-3">
-            <div className="h-8 w-8 rounded-full border-2 border-hairline border-t-brand" />
+            <LoadingSpinner />
             <p className="text-sm font-medium text-ink-2">{t.common.loading}</p>
           </div>
         </div>

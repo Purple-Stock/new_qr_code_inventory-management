@@ -30,6 +30,8 @@
 @layer base {
   * {
     @apply border-border;
+    scrollbar-width: thin;
+    scrollbar-color: #6B21A8 #f4f4f5;
   }
   body {
     @apply bg-canvas text-ink antialiased;
