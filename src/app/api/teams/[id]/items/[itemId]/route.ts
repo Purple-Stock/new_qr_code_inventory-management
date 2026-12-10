@@ -23,7 +23,8 @@ interface RouteParams {
   params: Promise<{ id: string; itemId: string }>;
 }
 
-const parseTeamItemIds = (params: Record<string, string>) => parseRouteParamIds(params);
+const parseTeamItemIds = <T extends Record<string, string>>(params: T) =>
+  parseRouteParamIds(params);
 
 export const GET = subscribedTeamItemGet(
   parseTeamItemIds,

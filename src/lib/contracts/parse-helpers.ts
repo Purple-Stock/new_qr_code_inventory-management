@@ -65,10 +65,10 @@ export function parseNumber(
   return { ok: false, error: `${field} must be a valid number` };
 }
 
-function parseOptionalNumeric(
+function parseOptionalNumeric<B extends null | undefined>(
   value: unknown,
-  blank: null | undefined
-): ValidationResult<number | null | undefined> {
+  blank: B
+): ValidationResult<number | B | undefined> {
   if (value === undefined) {
     return { ok: true, data: undefined };
   }

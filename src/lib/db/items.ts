@@ -170,7 +170,7 @@ async function persistRenamedCustomFields(
 }
 
 async function itemsWithLocationName(
-  where: SQL,
+  where: SQL | undefined,
 ): Promise<(Item & { locationName?: string | null })[]> {
   const teamItems = await sqlite
     .select({

@@ -47,7 +47,7 @@ function isActiveOrTrialing(status: string): boolean {
 }
 
 function stripeCancellationReason(subscription: Stripe.Subscription): string | undefined {
-  return subscription.cancellation_details?.reason;
+  return subscription.cancellation_details?.reason ?? undefined;
 }
 
 function isCancelingStripeSubscription(subscription: Stripe.Subscription): boolean {

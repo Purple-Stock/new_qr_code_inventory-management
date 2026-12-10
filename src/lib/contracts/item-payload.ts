@@ -170,7 +170,7 @@ const ITEM_FIELD_READERS: ItemFieldReader[] = [
     "currentStock",
     parseOptionalNumber,
     "Current stock must be a valid number",
-    (payload, value) => ({ ...payload, currentStock: value })
+    (payload, value) => ({ ...payload, currentStock: value ?? undefined })
   ),
   readNumericField(
     "minimumStock",

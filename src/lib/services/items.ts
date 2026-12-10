@@ -17,11 +17,14 @@ import {
   authorizeTeamAccess,
   authorizeTeamPermission,
 } from "@/lib/permissions";
-import { parseItemPayload } from "@/lib/contracts/schemas";
+import {
+  parseItemPayload,
+  type ItemWritePayload,
+} from "@/lib/contracts/schemas";
 import { parseCsv } from "@/lib/csv-parse";
 import { mapImageUploadError } from "@/lib/image-upload-error";
 import { uploadItemImageToS3 } from "@/lib/services/item-images";
-import type { ItemDto, ServiceResult } from "@/lib/services/types";
+import type { ItemDto, ServiceError, ServiceResult } from "@/lib/services/types";
 import {
   authServiceError,
   conflictValidationServiceError,
@@ -74,22 +77,6 @@ type ItemCsvImportResult = {
     importedRows: number;
     rejectedRows: number;
   };
-};
-
-type ItemWritePayload = {
-  name?: string;
-  sku?: string | null;
-  barcode?: string;
-  cost?: number | null;
-  price?: number | null;
-  itemType?: string | null;
-  brand?: string | null;
-  photoData?: string | null;
-  locationId?: number | null;
-  initialQuantity?: number;
-  currentStock?: number;
-  minimumStock?: number;
-  customFields?: ItemCustomFields | null;
 };
 
 const CSV_HEADER_ALIASES: Record<string, string[]> = {
@@ -828,10 +815,10 @@ export interface UpdateTeamItemInput {
   requestHost?: string | null;
 }
 
-function itemOnTeamError<T>(
+function itemOnTeamError(
   existingItem: { teamId: number } | null,
   teamId: number
-): ServiceResult<T> | null {
+): { ok: false; error: ServiceError } | null {
   if (!existingItem) {
     return {
       ok: false,

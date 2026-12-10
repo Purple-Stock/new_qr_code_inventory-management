@@ -21,4 +21,5 @@ Worktree `refactor/ub-mode` from `origin/develop`. Scope: `src/lib`, `src/app/ap
 
 - Gates: `npm run crap`, `npm run dry`, `npm run mutate` / `mutate:scan`. `.metrics/` and `/target/` are gitignored.
 - Architecture `npm run verify:architecture` passed after the route factories (Rule 12 still sees `parseRouteParamId(` in each dynamic route file).
+- `next build` typecheck failed on the first push. Narrowed generic `parseOptionalNumeric`, imported `ItemWritePayload` instead of a stale local type, dropped `itemOnTeamError`'s unused generic, and kept `parseRouteParamIds(` in the route files. `tsc --noEmit` is clean.
 - Feature PR targets `develop`. No merge unless asked.
