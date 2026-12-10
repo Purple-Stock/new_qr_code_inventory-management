@@ -9,7 +9,6 @@ import {
   Eye,
   CheckSquare,
   Square,
-  X,
   Loader2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -22,6 +21,7 @@ import { TeamLayout } from "@/components/shared/TeamLayout";
 import { SortableHeader } from "@/components/shared/SortableHeader";
 import { TablePager } from "@/components/shared/TablePager";
 import { TutorialTour, type TourStep } from "@/components/TutorialTour";
+import { LabelPreviewModal } from "./LabelPreviewModal";
 import { useSortedPage } from "@/hooks/useSortedPage";
 import jsPDF from "jspdf";
 import QRCode from "qrcode";
@@ -304,11 +304,6 @@ export default function LabelsPageClient({
   const qrScaleFactor = getQRScaleFactor();
   const previewScaleStyle = {
     transform: `scale(${Math.min(Math.max(qrScaleFactor, 0.85), 1.45)})`,
-  };
-  const previewSheetStyle = {
-    width: `${normalizedWidthCm}cm`,
-    height: `${normalizedHeightCm}cm`,
-    maxWidth: "none",
   };
 
   const resolveLogoDataUrl = async (): Promise<{
@@ -1364,145 +1359,24 @@ export default function LabelsPageClient({
 	            onClose={() => setIsTutorialOpen(false)}
 	            steps={tourSteps}
 	          />
-            {isPreviewOpen ? (
-              <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4">
-                <div className="max-h-[92vh] w-full max-w-4xl overflow-hidden rounded-[28px] bg-white shadow-float">
-                  <div className="flex items-center justify-between border-b border-hairline px-5 py-4 sm:px-6">
-                    <div>
-                      <h2 className="text-xl font-bold text-ink">{t.labels.previewModalTitle}</h2>
-                      <p className="mt-1 text-sm text-ink-2">{t.labels.previewModalDescription}</p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() => setIsPreviewOpen(false)}
-                      className="h-10 w-10 p-0 text-ink-3 hover:bg-raised"
-                    >
-                      <X className="h-5 w-5" />
-                    </Button>
-                  </div>
-                  <div className="grid gap-6 p-5 sm:grid-cols-[280px_minmax(0,1fr)] sm:p-6">
-                    <div className="rounded-xl border border-hairline bg-white p-5">
-                      <div className="text-xs font-medium text-ink-3">
-                        {t.labels.previewLabel}
-                      </div>
-                      <div className="mt-2 text-lg font-semibold text-ink">
-                        {`${normalizedWidthCm} x ${normalizedHeightCm} cm`}
-                      </div>
-	                      <div className="mt-5 space-y-4 text-sm text-ink-2">
-	                        <div>
-	                          <p className="font-medium text-ink">{t.labels.qrSizeLabel}</p>
-	                          <p>{getQRSizePresetLabel()}</p>
-	                        </div>
-	                        <div>
-	                          <p className="font-medium text-ink">{t.labels.settingsContentTitle}</p>
-                          <p>
-                            {[
-                              includeQRCode ? t.labels.includeQRCode : null,
-                              includeBarcode ? t.labels.includeBarcode : null,
-                              includeItemName ? t.labels.includeItemName : null,
-                              includeSKU ? t.labels.includeSKU : null,
-                              includeStock ? t.labels.includeStock : null,
-                            ]
-                              .filter(Boolean)
-	                              .join(" • ")}
-	                          </p>
-	                        </div>
-                          <div>
-                            <p className="font-medium text-ink">{t.labels.previewScaleTitle}</p>
-                            <div className="mt-2 inline-flex rounded-full border border-hairline bg-white px-3 py-2 text-xs font-semibold text-brand shadow-sm">
-                              {t.labels.previewScaleReal}
-                            </div>
-                          </div>
-                          <div>
-                            <p className="font-medium text-ink">{t.labels.previewScaleGuide}</p>
-                            <div className="mt-2 inline-flex items-center gap-2 rounded-full bg-white px-3 py-2 shadow-sm">
-                              <span className="block h-1 w-[1cm] rounded-full bg-brand" />
-                              <span className="text-xs font-medium text-ink-2">1 cm</span>
-                            </div>
-                            <p className="mt-2 text-xs text-ink-3">{t.labels.previewScaleDisclaimer}</p>
-                          </div>
-	                      </div>
-	                    </div>
-                    <div className="rounded-3xl border border-hairline bg-raised p-4 sm:p-6">
-                      {previewItem ? (
-                          <div className="flex max-h-[70vh] items-start justify-center overflow-auto rounded-[28px] border border-dashed border-hairline bg-white/70 p-4 sm:p-6">
-	                        <div
-                            data-testid="label-preview-sheet"
-                            className="flex flex-col rounded-[12px] border border-hairline bg-white p-4 shadow-[0_10px_30px_rgba(15,23,42,0.08)]"
-                            style={previewSheetStyle}
-                          >
-                            <div className="flex flex-1 flex-col">
-	                          {includeQRCode && previewItem.barcode ? (
-	                            <div className="flex items-start justify-center pt-2">
-	                              <div className="transition-transform" style={previewScaleStyle}>
-	                                <QRCodeDisplay value={previewItem.barcode} size={170} />
-	                              </div>
-	                            </div>
-	                          ) : (
-	                            <div className="flex min-h-[140px] items-center justify-center rounded-[12px] border border-dashed border-hairline bg-white px-6 py-8 text-center text-sm text-ink-3">
-	                              {t.labels.previewNoQr}
-	                            </div>
-	                          )}
-                              {includeItemName && (previewItem.name || t.items.unnamedItem) ? (
-                                <div className="pt-4 text-center">
-                                  <h3 className="text-[20px] font-medium leading-tight text-ink">
-                                    {previewItem.name || t.items.unnamedItem}
-                                  </h3>
-                                </div>
-                              ) : null}
-                              {includeSKU && previewItem.sku ? (
-                                <p className="pt-1 text-center text-[15px] text-ink-2">{`SKU: ${previewItem.sku}`}</p>
-                              ) : null}
-                              {includeBarcode && previewItem.barcode ? (
-                                <p className="pt-1 text-center text-[14px] text-ink-2">{previewItem.barcode}</p>
-                              ) : null}
-                              {includeStock && previewItem.currentStock !== null ? (
-                                <p className="pt-1 text-center text-[14px] text-ink-2">{`Stock: ${previewItem.currentStock}`}</p>
-                              ) : null}
-                              {previewCustomFields.length > 0 ? (
-                                <div className="pt-4 text-[14px] text-ink-2">
-                                  {previewCustomFields.map((field) => (
-                                    <p key={field.key} className="leading-snug">{`${field.label}: ${field.value}`}</p>
-                                  ))}
-                                </div>
-                              ) : null}
-                              <div className="mt-auto pt-5">
-                                {includeCompanyInfo && (team.labelLogoUrl || team.companyName || team.labelCompanyInfo) ? (
-                                  <div className="flex items-center gap-3 text-ink-2">
-                                    {team.labelLogoUrl ? (
-                                      <img
-                                        src={team.labelLogoUrl}
-                                        alt={team.companyName || team.name}
-                                        className="h-16 w-16 rounded-xl border border-hairline object-contain bg-white"
-                                      />
-                                    ) : (
-                                      <div className="h-16 w-16 rounded-xl border border-hairline bg-raised" />
-                                    )}
-                                    <div className="min-w-0">
-                                      {team.companyName ? (
-                                        <p className="text-[14px] font-medium leading-snug text-slate-700">{team.companyName}</p>
-                                      ) : null}
-                                      {team.labelCompanyInfo ? (
-                                        <p className="text-[13px] leading-snug text-ink-3">{team.labelCompanyInfo}</p>
-                                      ) : null}
-                                    </div>
-                                  </div>
-                                ) : null}
-                              </div>
-                            </div>
-	                        </div>
-                          </div>
-	                      ) : (
-	                        <div className="flex min-h-[360px] items-center justify-center rounded-[28px] border border-dashed border-hairline bg-white px-6 text-center text-sm text-ink-3">
-	                          {t.labels.previewEmpty}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ) : null}
+            <LabelPreviewModal
+              isOpen={isPreviewOpen}
+              onClose={() => setIsPreviewOpen(false)}
+              widthCm={normalizedWidthCm}
+              heightCm={normalizedHeightCm}
+              qrSizeLabel={getQRSizePresetLabel()}
+              includeQRCode={includeQRCode}
+              includeBarcode={includeBarcode}
+              includeItemName={includeItemName}
+              includeSKU={includeSKU}
+              includeStock={includeStock}
+              includeCompanyInfo={includeCompanyInfo}
+              previewItem={previewItem}
+              previewCustomFields={previewCustomFields}
+              team={team}
+              qrScaleStyle={previewScaleStyle}
+              unnamedItemLabel={t.items.unnamedItem}
+            />
       </main>
     </TeamLayout>
   );
