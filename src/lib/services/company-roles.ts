@@ -23,6 +23,7 @@ import type {
 import {
   authServiceError,
   internalServiceError,
+  companyRequiredServiceError,
   makeServiceError,
   notFoundServiceError,
   validationServiceError,
@@ -39,19 +40,11 @@ type CompanyRoleAdminScope =
   | { ok: false; error: ServiceError };
 
 function companyRequiredError(): ServiceError {
-  return makeServiceError(
-    400,
-    ERROR_CODES.COMPANY_REQUIRED,
-    "Team has no company"
-  );
+  return companyRequiredServiceError();
 }
 
 function companyRoleInUseError(): ServiceError {
-  return makeServiceError(
-    409,
-    ERROR_CODES.COMPANY_ROLE_IN_USE,
-    "Company role is in use"
-  );
+  return makeServiceError(409, ERROR_CODES.COMPANY_ROLE_IN_USE, "Company role is in use");
 }
 
 function toCompanyRoleDto(role: CompanyRole): CompanyRoleDto {

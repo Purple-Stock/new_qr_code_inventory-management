@@ -18,6 +18,8 @@ import {
   authorizeTeamPermission,
 } from "@/lib/permissions";
 import { parseItemPayload } from "@/lib/contracts/schemas";
+import { parseCsv } from "@/lib/csv-parse";
+import { mapImageUploadError } from "@/lib/image-upload-error";
 import { uploadItemImageToS3 } from "@/lib/services/item-images";
 import type { ItemDto, ServiceResult } from "@/lib/services/types";
 import {
@@ -114,60 +116,6 @@ function normalizeCsvHeader(value: string): string {
     .replace(/[\u0300-\u036f]/g, "");
 }
 
-function parseCsv(input: string): string[][] {
-  const rows: string[][] = [];
-  let currentRow: string[] = [];
-  let currentField = "";
-  let inQuotes = false;
-
-  for (let index = 0; index < input.length; index += 1) {
-    const char = input[index];
-    const next = input[index + 1];
-
-    if (inQuotes) {
-      if (char === '"') {
-        if (next === '"') {
-          currentField += '"';
-          index += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        currentField += char;
-      }
-      continue;
-    }
-
-    if (char === '"') {
-      inQuotes = true;
-      continue;
-    }
-
-    if (char === ",") {
-      currentRow.push(currentField);
-      currentField = "";
-      continue;
-    }
-
-    if (char === "\n") {
-      currentRow.push(currentField);
-      rows.push(currentRow);
-      currentRow = [];
-      currentField = "";
-      continue;
-    }
-
-    if (char !== "\r") {
-      currentField += char;
-    }
-  }
-
-  currentRow.push(currentField);
-  rows.push(currentRow);
-
-  return rows.filter((row) => row.length > 1 || row[0]?.trim() !== "");
-}
-
 function parseCsvImportPayload(
   payload: unknown
 ): { ok: true; csvContent: string } | { ok: false; error: string } {
@@ -220,6 +168,145 @@ function isValidNumericField(value: string): boolean {
   return value.trim() !== "" && Number.isFinite(Number(value));
 }
 
+function missingCsvHeaderError(
+  headerIndexes: Map<string, number>
+): ServiceResult<ItemCsvImportPreview> | null {
+  const missingHeaders = ["name", "barcode"].filter(
+    (key) => !headerIndexes.has(key)
+  );
+  if (missingHeaders.length === 0) {
+    return null;
+  }
+  const displayLabels: Record<string, string> = {
+    name: "Name",
+    barcode: "Barcode",
+  };
+  return {
+    ok: false,
+    error: validationServiceError(
+      `Missing required CSV headers: ${missingHeaders.map((key) => displayLabels[key] ?? key).join(", ")}`
+    ),
+  };
+}
+
+function collectCsvRowErrors(params: {
+  rawName: string;
+  rawBarcode: string;
+  rawStock: string;
+  rawPrice: string;
+  rawLocation: string;
+  locationId: number | null;
+}): string[] {
+  const errors: string[] = [];
+  if (isBlank(params.rawName)) {
+    errors.push("Item name is required");
+  }
+  if (isBlank(params.rawBarcode)) {
+    errors.push("Barcode is required");
+  }
+  if (params.rawStock && !isValidNumericField(params.rawStock)) {
+    errors.push("Current stock must be a valid number");
+  }
+  if (params.rawPrice && !isValidNumericField(params.rawPrice)) {
+    errors.push("Price must be a valid number");
+  }
+  if (params.rawLocation && params.locationId === null) {
+    errors.push(
+      `Location "${params.rawLocation}" was not found for this team`
+    );
+  }
+  return errors;
+}
+
+function csvOptionalCell(
+  row: string[],
+  headerIndexes: Map<string, number>,
+  key: string
+): string | undefined {
+  return getCsvCell(row, headerIndexes, key) || undefined;
+}
+
+function resolveCsvLocationId(
+  rawLocation: string,
+  locationsByName: Map<string, number>
+): number | null {
+  if (!rawLocation) {
+    return null;
+  }
+  return locationsByName.get(normalizeCsvHeader(rawLocation)) ?? null;
+}
+
+function invalidCsvImportRow(
+  line: number,
+  errors: string[],
+  fallbackError: string
+): ItemCsvImportRow {
+  return {
+    line,
+    status: "invalid",
+    item: null,
+    errors: errors.length > 0 ? errors : [fallbackError],
+  };
+}
+
+function mapCsvRowToImportRow(params: {
+  row: string[];
+  line: number;
+  headerIndexes: Map<string, number>;
+  locationsByName: Map<string, number>;
+}): ItemCsvImportRow {
+  const rawName = getCsvCell(params.row, params.headerIndexes, "name");
+  const rawBarcode = getCsvCell(params.row, params.headerIndexes, "barcode");
+  const rawStock = getCsvCell(params.row, params.headerIndexes, "stock");
+  const rawPrice = getCsvCell(params.row, params.headerIndexes, "price");
+  const rawLocation = getCsvCell(params.row, params.headerIndexes, "location");
+  const locationId = resolveCsvLocationId(rawLocation, params.locationsByName);
+
+  const errors = collectCsvRowErrors({
+    rawName,
+    rawBarcode,
+    rawStock,
+    rawPrice,
+    rawLocation,
+    locationId,
+  });
+
+  const candidatePayload = {
+    name: csvOptionalCell(params.row, params.headerIndexes, "name"),
+    sku: csvOptionalCell(params.row, params.headerIndexes, "sku"),
+    barcode: csvOptionalCell(params.row, params.headerIndexes, "barcode"),
+    itemType: csvOptionalCell(params.row, params.headerIndexes, "type"),
+    currentStock: csvOptionalCell(params.row, params.headerIndexes, "stock"),
+    initialQuantity: csvOptionalCell(params.row, params.headerIndexes, "stock"),
+    price: csvOptionalCell(params.row, params.headerIndexes, "price"),
+    locationId,
+  };
+
+  const validation = parseItemPayload(candidatePayload, "create");
+  if (!validation.ok) {
+    if (!errors.includes(validation.error)) {
+      errors.push(validation.error);
+    }
+    return invalidCsvImportRow(params.line, errors, validation.error);
+  }
+  if (errors.length > 0) {
+    return invalidCsvImportRow(params.line, errors, errors[0]);
+  }
+
+  const opening =
+    validation.data.currentStock ?? validation.data.initialQuantity ?? 0;
+  return {
+    line: params.line,
+    status: "valid",
+    item: {
+      ...validation.data,
+      initialQuantity: opening,
+      currentStock: opening,
+    },
+    errors: [],
+  };
+}
+
 async function buildItemCsvImportPreview(params: {
   teamId: number;
   csvContent: string;
@@ -234,20 +321,9 @@ async function buildItemCsvImportPreview(params: {
 
   const [headers, ...dataRows] = parsedRows;
   const headerIndexes = mapHeaderIndexes(headers);
-  const missingHeaders = ["name", "barcode"].filter(
-    (key) => !headerIndexes.has(key)
-  );
-  if (missingHeaders.length > 0) {
-    const displayLabels: Record<string, string> = {
-      name: "Name",
-      barcode: "Barcode",
-    };
-    return {
-      ok: false,
-      error: validationServiceError(
-        `Missing required CSV headers: ${missingHeaders.map((key) => displayLabels[key] ?? key).join(", ")}`
-      ),
-    };
+  const missing = missingCsvHeaderError(headerIndexes);
+  if (missing) {
+    return missing;
   }
 
   const teamLocations = await getTeamLocations(params.teamId);
@@ -257,84 +333,15 @@ async function buildItemCsvImportPreview(params: {
     )
   );
 
-  const rows: ItemCsvImportRow[] = dataRows.map((row, index) => {
-    const line = index + 2;
-    const rawName = getCsvCell(row, headerIndexes, "name");
-    const rawBarcode = getCsvCell(row, headerIndexes, "barcode");
-    const rawStock = getCsvCell(row, headerIndexes, "stock");
-    const rawPrice = getCsvCell(row, headerIndexes, "price");
-    const rawLocation = getCsvCell(row, headerIndexes, "location");
-    const locationId = rawLocation
-      ? (locationsByName.get(normalizeCsvHeader(rawLocation)) ?? null)
-      : null;
-
-    const candidatePayload = {
-      name: rawName || undefined,
-      sku: getCsvCell(row, headerIndexes, "sku") || undefined,
-      barcode: rawBarcode || undefined,
-      itemType: getCsvCell(row, headerIndexes, "type") || undefined,
-      currentStock: rawStock || undefined,
-      initialQuantity: rawStock || undefined,
-      price: rawPrice || undefined,
-      locationId,
-    };
-
-    const errors: string[] = [];
-    if (isBlank(rawName)) {
-      errors.push("Item name is required");
-    }
-    if (isBlank(rawBarcode)) {
-      errors.push("Barcode is required");
-    }
-    if (rawStock && !isValidNumericField(rawStock)) {
-      errors.push("Current stock must be a valid number");
-    }
-    if (rawPrice && !isValidNumericField(rawPrice)) {
-      errors.push("Price must be a valid number");
-    }
-    if (rawLocation && locationId === null) {
-      errors.push(`Location "${rawLocation}" was not found for this team`);
-    }
-
-    const validation = parseItemPayload(candidatePayload, "create");
-    if (!validation.ok && !errors.includes(validation.error)) {
-      errors.push(validation.error);
-    }
-
-    if (!validation.ok) {
-      return {
-        line,
-        status: "invalid",
-        item: null,
-        errors: errors.length > 0 ? errors : [validation.error],
-      };
-    }
-
-    if (errors.length > 0) {
-      return {
-        line,
-        status: "invalid",
-        item: null,
-        errors,
-      };
-    }
-
-    return {
-      line,
-      status: "valid",
-      item: {
-        ...validation.data,
-        initialQuantity:
-          validation.data.currentStock ?? validation.data.initialQuantity ?? 0,
-        currentStock:
-          validation.data.currentStock ?? validation.data.initialQuantity ?? 0,
-      },
-      errors: [],
-    };
-  });
-
+  const rows = dataRows.map((row, index) =>
+    mapCsvRowToImportRow({
+      row,
+      line: index + 2,
+      headerIndexes,
+      locationsByName,
+    })
+  );
   const validRows = rows.filter((row) => row.status === "valid").length;
-  const invalidRows = rows.length - validRows;
 
   return {
     ok: true,
@@ -342,20 +349,11 @@ async function buildItemCsvImportPreview(params: {
       summary: {
         totalRows: rows.length,
         validRows,
-        invalidRows,
+        invalidRows: rows.length - validRows,
       },
       rows,
     },
   };
-}
-
-function mapImageUploadError(error: unknown): string {
-  const message =
-    error instanceof Error ? error.message : "Image upload failed";
-  if (/accessdenied|forbidden|not authorized/i.test(message)) {
-    return "Image upload failed: S3 permission denied";
-  }
-  return message || "Image upload failed";
 }
 
 function validateCustomFieldsAgainstActiveSchema(params: {
@@ -535,6 +533,52 @@ export async function previewTeamItemsCsvImport(params: {
   }
 }
 
+function orNull<T>(value: T | null | undefined): T | null {
+  return value ?? null;
+}
+
+function orZero(value: number | null | undefined): number {
+  return value ?? 0;
+}
+
+function toBulkItemInsert(item: ItemWritePayload, teamId: number) {
+  return {
+    name: item.name!,
+    sku: orNull(item.sku),
+    barcode: item.barcode!,
+    cost: orNull(item.cost),
+    price: orNull(item.price),
+    itemType: orNull(item.itemType),
+    brand: orNull(item.brand),
+    photoData: orNull(item.photoData),
+    teamId,
+    locationId: orNull(item.locationId),
+    initialQuantity: orZero(item.initialQuantity),
+    currentStock: orZero(item.currentStock ?? item.initialQuantity),
+    minimumStock: orZero(item.minimumStock),
+    customFields: orNull(item.customFields),
+  };
+}
+
+function csvInvalidRowsError(invalidRows: number): ServiceResult<ItemCsvImportResult> {
+  const plural = invalidRows === 1 ? "row" : "rows";
+  return {
+    ok: false,
+    error: validationServiceError(
+      `CSV import contains ${invalidRows} invalid ${plural}. Fix the preview errors and try again.`
+    ),
+  };
+}
+
+function validCsvItems(rows: ItemCsvImportRow[]): ItemWritePayload[] {
+  return rows
+    .filter(
+      (row): row is ItemCsvImportRow & { item: ItemWritePayload } =>
+        row.status === "valid" && row.item !== null
+    )
+    .map((row) => row.item);
+}
+
 export async function importTeamItemsCsv(params: {
   teamId: number;
   requestUserId: number | null;
@@ -567,44 +611,15 @@ export async function importTeamItemsCsv(params: {
   if (!preview.ok) {
     return preview;
   }
-
   if (preview.data.summary.invalidRows > 0) {
-    const plural = preview.data.summary.invalidRows === 1 ? "row" : "rows";
-    return {
-      ok: false,
-      error: validationServiceError(
-        `CSV import contains ${preview.data.summary.invalidRows} invalid ${plural}. Fix the preview errors and try again.`
-      ),
-    };
+    return csvInvalidRowsError(preview.data.summary.invalidRows);
   }
 
-  const validRows = preview.data.rows
-    .filter(
-      (row): row is ItemCsvImportRow & { item: ItemWritePayload } =>
-        row.status === "valid" && row.item !== null
-    )
-    .map((row) => row.item);
-
+  const validRows = validCsvItems(preview.data.rows);
   try {
     await createItemsBulk(
-      validRows.map((item) => ({
-        name: item.name!,
-        sku: item.sku ?? null,
-        barcode: item.barcode!,
-        cost: item.cost ?? null,
-        price: item.price ?? null,
-        itemType: item.itemType ?? null,
-        brand: item.brand ?? null,
-        photoData: item.photoData ?? null,
-        teamId: params.teamId,
-        locationId: item.locationId ?? null,
-        initialQuantity: item.initialQuantity ?? 0,
-        currentStock: item.currentStock ?? item.initialQuantity ?? 0,
-        minimumStock: item.minimumStock ?? 0,
-        customFields: item.customFields ?? null,
-      }))
+      validRows.map((item) => toBulkItemInsert(item, params.teamId))
     );
-
     return {
       ok: true,
       data: {
@@ -620,6 +635,147 @@ export async function importTeamItemsCsv(params: {
       ok: false,
       error: internalServiceError("An error occurred while importing items"),
     };
+  }
+}
+
+async function resolveUploadedItemPhoto(params: {
+  teamId: number;
+  photoData: string | null | undefined;
+  requestHost?: string | null;
+}): Promise<ServiceResult<string | null | undefined>> {
+  if (!params.photoData || !params.photoData.startsWith("data:image/")) {
+    return { ok: true, data: params.photoData };
+  }
+  try {
+    const photoData = await uploadItemImageToS3({
+      teamId: params.teamId,
+      dataUrl: params.photoData,
+      runtimeHost: params.requestHost,
+    });
+    return { ok: true, data: photoData };
+  } catch (error) {
+    return {
+      ok: false,
+      error: validationServiceError(mapImageUploadError(error)),
+    };
+  }
+}
+
+function maximumStockExceededResult(params: {
+  itemName: string | null;
+  maximumStock: number;
+  currentStock: number;
+}): ServiceResult<{ item: ItemDto }> {
+  return {
+    ok: false,
+    error: itemMaximumStockExceededServiceError(
+      buildItemMaximumStockExceededMessage(params)
+    ),
+  };
+}
+
+function mapItemWriteConstraintError(
+  error: unknown,
+  fallback: string
+): ServiceResult<{ item: ItemDto }> {
+  if (isUniqueConstraintError(error)) {
+    return {
+      ok: false,
+      error: conflictValidationServiceError(
+        "An item with this barcode already exists"
+      ),
+    };
+  }
+  return {
+    ok: false,
+    error: internalServiceError(fallback),
+  };
+}
+
+function toCreateItemInput(
+  payload: ItemWritePayload,
+  photoData: string | null,
+  teamId: number
+) {
+  return {
+    name: payload.name!,
+    sku: orNull(payload.sku),
+    barcode: payload.barcode!,
+    cost: orNull(payload.cost),
+    price: orNull(payload.price),
+    itemType: orNull(payload.itemType),
+    brand: orNull(payload.brand),
+    photoData,
+    teamId,
+    locationId: orNull(payload.locationId),
+    initialQuantity: orZero(payload.initialQuantity),
+    currentStock: payload.currentStock ?? undefined,
+    minimumStock: orZero(payload.minimumStock),
+    maximumStock: orNull(payload.maximumStock),
+    customFields: orNull(payload.customFields),
+  };
+}
+
+function openingStock(payload: ItemWritePayload): number {
+  return payload.currentStock ?? payload.initialQuantity ?? 0;
+}
+
+function customFieldsSchemaError(
+  payload: ItemWritePayload,
+  schema: TeamItemCustomFieldSchemaEntry[] | null | undefined,
+  allowedLegacyKeys?: string[]
+): ServiceResult<{ item: ItemDto }> | null {
+  const error = validateCustomFieldsAgainstActiveSchema({
+    customFields: payload.customFields,
+    schema,
+    allowedLegacyKeys,
+  });
+  if (!error) {
+    return null;
+  }
+  return { ok: false, error: validationServiceError(error) };
+}
+
+function exceedsMaximumStock(
+  maximumStock: number | null | undefined,
+  currentStock: number
+): maximumStock is number {
+  return maximumStock != null && currentStock > maximumStock;
+}
+
+async function persistCreatedTeamItem(params: {
+  teamId: number;
+  payload: ItemWritePayload;
+  requestHost?: string | null;
+}): Promise<ServiceResult<{ item: ItemDto }>> {
+  try {
+    const photo = await resolveUploadedItemPhoto({
+      teamId: params.teamId,
+      photoData: params.payload.photoData,
+      requestHost: params.requestHost,
+    });
+    if (!photo.ok) {
+      return photo;
+    }
+
+    const stock = openingStock(params.payload);
+    if (exceedsMaximumStock(params.payload.maximumStock, stock)) {
+      return maximumStockExceededResult({
+        itemName: params.payload.name ?? null,
+        maximumStock: params.payload.maximumStock,
+        currentStock: stock,
+      });
+    }
+
+    const item = await createItem(
+      toCreateItemInput(params.payload, orNull(photo.data), params.teamId)
+    );
+    return { ok: true, data: { item: toItemDto(item) } };
+  } catch (error: unknown) {
+    return mapItemWriteConstraintError(
+      error,
+      "An error occurred while creating the item"
+    );
   }
 }
 
@@ -649,85 +805,19 @@ export async function createTeamItem(params: {
     };
   }
 
-  try {
-    const payload = parsed.data;
-    const customFieldsValidationError = validateCustomFieldsAgainstActiveSchema(
-      {
-        customFields: payload.customFields,
-        schema: auth.team?.itemCustomFieldSchema ?? null,
-      }
-    );
-    if (customFieldsValidationError) {
-      return {
-        ok: false,
-        error: validationServiceError(customFieldsValidationError),
-      };
-    }
-
-    let photoData = payload.photoData ?? null;
-    if (payload.photoData && payload.photoData.startsWith("data:image/")) {
-      try {
-        photoData = await uploadItemImageToS3({
-          teamId: params.teamId,
-          dataUrl: payload.photoData,
-          runtimeHost: params.requestHost,
-        });
-      } catch (error) {
-        return {
-          ok: false,
-          error: validationServiceError(mapImageUploadError(error)),
-        };
-      }
-    }
-
-    const openingStock = payload.currentStock ?? payload.initialQuantity ?? 0;
-    if (payload.maximumStock != null && openingStock > payload.maximumStock) {
-      return {
-        ok: false,
-        error: itemMaximumStockExceededServiceError(
-          buildItemMaximumStockExceededMessage({
-            itemName: payload.name ?? null,
-            maximumStock: payload.maximumStock,
-            currentStock: openingStock,
-          })
-        ),
-      };
-    }
-
-    const item = await createItem({
-      name: payload.name!,
-      sku: payload.sku ?? null,
-      barcode: payload.barcode!,
-      cost: payload.cost ?? null,
-      price: payload.price ?? null,
-      itemType: payload.itemType ?? null,
-      brand: payload.brand ?? null,
-      photoData,
-      teamId: params.teamId,
-      locationId: payload.locationId ?? null,
-      initialQuantity: payload.initialQuantity ?? 0,
-      currentStock: payload.currentStock ?? undefined,
-      minimumStock: payload.minimumStock ?? 0,
-      maximumStock: payload.maximumStock ?? null,
-      customFields: payload.customFields ?? null,
-    });
-
-    return { ok: true, data: { item: toItemDto(item) } };
-  } catch (error: unknown) {
-    if (isUniqueConstraintError(error)) {
-      return {
-        ok: false,
-        error: conflictValidationServiceError(
-          "An item with this barcode already exists"
-        ),
-      };
-    }
-
-    return {
-      ok: false,
-      error: internalServiceError("An error occurred while creating the item"),
-    };
+  const schemaError = customFieldsSchemaError(
+    parsed.data,
+    auth.team?.itemCustomFieldSchema ?? null
+  );
+  if (schemaError) {
+    return schemaError;
   }
+
+  return persistCreatedTeamItem({
+    teamId: params.teamId,
+    payload: parsed.data,
+    requestHost: params.requestHost,
+  });
 }
 
 export interface UpdateTeamItemInput {
@@ -736,6 +826,77 @@ export interface UpdateTeamItemInput {
   requestUserId: number | null;
   payload: unknown;
   requestHost?: string | null;
+}
+
+function itemOnTeamError<T>(
+  existingItem: { teamId: number } | null,
+  teamId: number
+): ServiceResult<T> | null {
+  if (!existingItem) {
+    return {
+      ok: false,
+      error: notFoundServiceError(ERROR_CODES.ITEM_NOT_FOUND, "Item not found"),
+    };
+  }
+  if (existingItem.teamId !== teamId) {
+    return {
+      ok: false,
+      error: makeServiceError(
+        403,
+        ERROR_CODES.FORBIDDEN,
+        "Item does not belong to this team"
+      ),
+    };
+  }
+  return null;
+}
+
+async function persistUpdatedTeamItem(params: {
+  teamId: number;
+  itemId: number;
+  payload: ItemWritePayload;
+  existingName: string | null;
+  existingStock: number;
+  requestHost?: string | null;
+}): Promise<ServiceResult<{ item: ItemDto }>> {
+  try {
+    const photo = await resolveUploadedItemPhoto({
+      teamId: params.teamId,
+      photoData: params.payload.photoData,
+      requestHost: params.requestHost,
+    });
+    if (!photo.ok) {
+      return photo;
+    }
+    if (exceedsMaximumStock(params.payload.maximumStock, params.existingStock)) {
+      return maximumStockExceededResult({
+        itemName: params.payload.name ?? params.existingName,
+        maximumStock: params.payload.maximumStock,
+        currentStock: params.existingStock,
+      });
+    }
+
+    const item = await updateItem(params.itemId, {
+      name: params.payload.name,
+      sku: params.payload.sku,
+      barcode: params.payload.barcode,
+      cost: params.payload.cost,
+      price: params.payload.price,
+      itemType: params.payload.itemType,
+      brand: params.payload.brand,
+      photoData: photo.data,
+      locationId: params.payload.locationId,
+      minimumStock: params.payload.minimumStock,
+      maximumStock: params.payload.maximumStock,
+      customFields: params.payload.customFields,
+    });
+    return { ok: true, data: { item: toItemDto(item) } };
+  } catch (error: unknown) {
+    return mapItemWriteConstraintError(
+      error,
+      "An error occurred while updating the item"
+    );
+  }
 }
 
 export async function updateTeamItem(
@@ -751,103 +912,33 @@ export async function updateTeamItem(
   }
 
   const existingItem = await getItemById(params.itemId);
-  if (!existingItem) {
-    return {
-      ok: false,
-      error: notFoundServiceError(ERROR_CODES.ITEM_NOT_FOUND, "Item not found"),
-    };
-  }
-  if (existingItem.teamId !== params.teamId) {
-    return {
-      ok: false,
-      error: makeServiceError(
-        403,
-        ERROR_CODES.FORBIDDEN,
-        "Item does not belong to this team"
-      ),
-    };
+  const ownershipError = itemOnTeamError(existingItem, params.teamId);
+  if (ownershipError) {
+    return ownershipError;
   }
 
   const parsed = parseItemPayload(params.payload, "update");
   if (!parsed.ok) {
     return { ok: false, error: validationServiceError(parsed.error) };
   }
-  const payload = parsed.data;
-  const customFieldsValidationError = validateCustomFieldsAgainstActiveSchema({
-    customFields: payload.customFields,
-    schema: auth.team?.itemCustomFieldSchema ?? null,
-    allowedLegacyKeys: Object.keys(existingItem.customFields ?? {}),
+
+  const schemaError = customFieldsSchemaError(
+    parsed.data,
+    auth.team?.itemCustomFieldSchema ?? null,
+    Object.keys(existingItem!.customFields ?? {})
+  );
+  if (schemaError) {
+    return schemaError;
+  }
+
+  return persistUpdatedTeamItem({
+    teamId: params.teamId,
+    itemId: params.itemId,
+    payload: parsed.data,
+    existingName: existingItem!.name,
+    existingStock: existingItem!.currentStock || 0,
+    requestHost: params.requestHost,
   });
-  if (customFieldsValidationError) {
-    return {
-      ok: false,
-      error: validationServiceError(customFieldsValidationError),
-    };
-  }
-
-  try {
-    let photoData = payload.photoData;
-    if (payload.photoData && payload.photoData.startsWith("data:image/")) {
-      try {
-        photoData = await uploadItemImageToS3({
-          teamId: params.teamId,
-          dataUrl: payload.photoData,
-          runtimeHost: params.requestHost,
-        });
-      } catch (error) {
-        return {
-          ok: false,
-          error: validationServiceError(mapImageUploadError(error)),
-        };
-      }
-    }
-
-    if (
-      payload.maximumStock != null &&
-      (existingItem.currentStock || 0) > payload.maximumStock
-    ) {
-      return {
-        ok: false,
-        error: itemMaximumStockExceededServiceError(
-          buildItemMaximumStockExceededMessage({
-            itemName: payload.name ?? existingItem.name,
-            maximumStock: payload.maximumStock,
-            currentStock: existingItem.currentStock || 0,
-          })
-        ),
-      };
-    }
-
-    const item = await updateItem(params.itemId, {
-      name: payload.name,
-      sku: payload.sku,
-      barcode: payload.barcode,
-      cost: payload.cost,
-      price: payload.price,
-      itemType: payload.itemType,
-      brand: payload.brand,
-      photoData,
-      locationId: payload.locationId,
-      minimumStock: payload.minimumStock,
-      maximumStock: payload.maximumStock,
-      customFields: payload.customFields,
-    });
-
-    return { ok: true, data: { item: toItemDto(item) } };
-  } catch (error: unknown) {
-    if (isUniqueConstraintError(error)) {
-      return {
-        ok: false,
-        error: conflictValidationServiceError(
-          "An item with this barcode already exists"
-        ),
-      };
-    }
-    return {
-      ok: false,
-      error: internalServiceError("An error occurred while updating the item"),
-    };
-  }
 }
 
 export interface DeleteTeamItemInput {

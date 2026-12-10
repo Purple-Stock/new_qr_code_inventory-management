@@ -20,53 +20,77 @@ import {
   resolveEffectiveTeamAccess,
 } from "@/lib/team-permissions";
 
-function toIsoString(value: Date | string | number | null | undefined): string {
-  if (value === null || value === undefined) {
-    return new Date(0).toISOString();
-  }
+function epochIso(): string {
+  return new Date(0).toISOString();
+}
 
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime())
-      ? new Date(0).toISOString()
-      : value.toISOString();
+function isoFromDate(value: Date): string {
+  if (Number.isNaN(value.getTime())) {
+    return epochIso();
   }
+  return value.toISOString();
+}
 
-  if (typeof value === "number") {
-    const timestampMs = value < 1e12 ? value * 1000 : value;
-    const date = new Date(timestampMs);
-    return Number.isNaN(date.getTime())
-      ? new Date(0).toISOString()
-      : date.toISOString();
-  }
+function isoFromUnixOrMs(value: number): string {
+  const timestampMs = value < 1e12 ? value * 1000 : value;
+  return isoFromDate(new Date(timestampMs));
+}
 
-  const sqliteTimestampMatch = value.match(
+function isoFromSqliteUtc(value: string): string | null {
+  const match = value.match(
     /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?$/
   );
-  if (sqliteTimestampMatch) {
-    const parsedSqliteUtc = new Date(
-      `${sqliteTimestampMatch[1]}T${sqliteTimestampMatch[2]}Z`
-    );
-    if (!Number.isNaN(parsedSqliteUtc.getTime())) {
-      return parsedSqliteUtc.toISOString();
-    }
+  if (!match) {
+    return null;
   }
+  const parsed = new Date(`${match[1]}T${match[2]}Z`);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  return parsed.toISOString();
+}
 
+function isoFromString(value: string): string {
+  const sqliteUtc = isoFromSqliteUtc(value);
+  if (sqliteUtc) {
+    return sqliteUtc;
+  }
   const parsedDirectly = new Date(value);
   if (!Number.isNaN(parsedDirectly.getTime())) {
     return parsedDirectly.toISOString();
   }
-
   const numericValue = Number(value);
   if (Number.isFinite(numericValue)) {
-    const timestampMs =
-      numericValue < 1e12 ? numericValue * 1000 : numericValue;
-    const date = new Date(timestampMs);
-    if (!Number.isNaN(date.getTime())) {
-      return date.toISOString();
-    }
+    return isoFromUnixOrMs(numericValue);
   }
+  return epochIso();
+}
 
-  return new Date(0).toISOString();
+function toIsoString(value: Date | string | number | null | undefined): string {
+  if (value === null || value === undefined) {
+    return epochIso();
+  }
+  if (value instanceof Date) {
+    return isoFromDate(value);
+  }
+  if (typeof value === "number") {
+    return isoFromUnixOrMs(value);
+  }
+  return isoFromString(value);
+}
+
+function orNull<T>(value: T | null | undefined): T | null {
+  if (value === undefined) {
+    return null;
+  }
+  return value;
+}
+
+function orZero(value: number | undefined): number {
+  if (value === undefined) {
+    return 0;
+  }
+  return value;
 }
 
 export function toItemDto(
@@ -85,11 +109,11 @@ export function toItemDto(
     initialQuantity: item.initialQuantity,
     currentStock: item.currentStock,
     minimumStock: item.minimumStock,
-    maximumStock: item.maximumStock ?? null,
-    customFields: item.customFields ?? null,
+    maximumStock: orNull(item.maximumStock),
+    customFields: orNull(item.customFields),
     teamId: item.teamId,
     locationId: item.locationId,
-    locationName: item.locationName ?? null,
+    locationName: orNull(item.locationName),
     createdAt: toIsoString(item.createdAt),
     updatedAt: toIsoString(item.updatedAt),
   };
@@ -130,23 +154,23 @@ export function toTeamDto(
     notes: team.notes,
     userId: team.userId,
     companyId: team.companyId,
-    companyName: team.companyName ?? null,
-    labelCompanyInfo: team.labelCompanyInfo ?? null,
-    labelLogoUrl: team.labelLogoUrl ?? null,
-    stripeCustomerId: team.stripeCustomerId ?? null,
-    stripeSubscriptionId: team.stripeSubscriptionId ?? null,
-    stripeSubscriptionStatus: team.stripeSubscriptionStatus ?? null,
-    stripePriceId: team.stripePriceId ?? null,
+    companyName: orNull(team.companyName),
+    labelCompanyInfo: orNull(team.labelCompanyInfo),
+    labelLogoUrl: orNull(team.labelLogoUrl),
+    stripeCustomerId: orNull(team.stripeCustomerId),
+    stripeSubscriptionId: orNull(team.stripeSubscriptionId),
+    stripeSubscriptionStatus: orNull(team.stripeSubscriptionStatus),
+    stripePriceId: orNull(team.stripePriceId),
     stripeCurrentPeriodEnd: team.stripeCurrentPeriodEnd
       ? toIsoString(team.stripeCurrentPeriodEnd)
       : null,
     manualTrialEndsAt: team.manualTrialEndsAt
       ? toIsoString(team.manualTrialEndsAt)
       : null,
-    itemCustomFieldSchema: team.itemCustomFieldSchema ?? null,
-    itemCount: team.itemCount ?? 0,
-    transactionCount: team.transactionCount ?? 0,
-    memberCount: team.memberCount ?? 0,
+    itemCustomFieldSchema: orNull(team.itemCustomFieldSchema),
+    itemCount: orZero(team.itemCount),
+    transactionCount: orZero(team.transactionCount),
+    memberCount: orZero(team.memberCount),
     teamRole: team.teamRole,
     canDeleteTeam: team.canDeleteTeam,
     createdAt: toIsoString(team.createdAt),
@@ -254,24 +278,12 @@ export function toManagedUserDto(member: {
   };
 }
 
-export function toAvailableUserDto(user: {
-  id: number;
-  email: string;
-}): AvailableUserDto {
-  return {
-    id: user.id,
-    email: user.email,
-  };
+export function toAvailableUserDto(user: { id: number; email: string }): AvailableUserDto {
+  return { id: user.id, email: user.email };
 }
 
-export function toCompanyTeamDto(team: {
-  id: number;
-  name: string;
-}): CompanyTeamDto {
-  return {
-    id: team.id,
-    name: team.name,
-  };
+export function toCompanyTeamDto(team: { id: number; name: string }): CompanyTeamDto {
+  return { id: team.id, name: team.name };
 }
 
 export function toStockTransactionDto(

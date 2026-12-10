@@ -1,9 +1,10 @@
 import { sqlite } from "@/db/client";
 import { companyMembers, superAdminUsers, teamMembers, teams, users } from "@/db/schema";
-import { asc, count, eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { hasAffectedRows } from "./mutation-result";
 import { hashPassword, verifyPassword } from "@/lib/auth";
 import type { User, UserRole } from "@/db/schema";
+import { countEq, findFirstEq, updateEqReturning } from "@/lib/db/sqlite-first";
 
 /**
  * Create a new user
@@ -27,30 +28,12 @@ export async function createUser(data: {
   return user;
 }
 
-/**
- * Find user by email
- */
 export async function findUserByEmail(email: string): Promise<User | null> {
-  const [user] = await sqlite
-    .select()
-    .from(users)
-    .where(eq(users.email, email))
-    .limit(1);
-
-  return user || null;
+  return findFirstEq(users, users.email, email);
 }
 
-/**
- * Find user by ID
- */
 export async function findUserById(id: number): Promise<User | null> {
-  const [user] = await sqlite
-    .select()
-    .from(users)
-    .where(eq(users.id, id))
-    .limit(1);
-
-  return user || null;
+  return findFirstEq(users, users.id, id);
 }
 
 /**
@@ -149,12 +132,7 @@ export async function listUsersOrdered(): Promise<User[]> {
  * Count teams owned by a user (teams.user_id).
  */
 export async function countTeamsOwnedByUser(userId: number): Promise<number> {
-  const [row] = await sqlite
-    .select({ count: count() })
-    .from(teams)
-    .where(eq(teams.userId, userId));
-
-  return row?.count ?? 0;
+  return countEq(teams, teams.userId, userId);
 }
 
 /**
@@ -185,21 +163,12 @@ export async function listAdminUsers(): Promise<User[]> {
 /**
  * Update a user role
  */
+async function updateUserById(userId: number, values: Partial<typeof users.$inferInsert>) {
+  return updateEqReturning(users, users.id, userId, values, "User not found");
+}
+
 export async function updateUserRole(userId: number, role: UserRole): Promise<User> {
-  const [user] = await sqlite
-    .update(users)
-    .set({
-      role,
-      updatedAt: new Date(),
-    })
-    .where(eq(users.id, userId))
-    .returning();
-
-  if (!user) {
-    throw new Error("User not found");
-  }
-
-  return user;
+  return updateUserById(userId, { role });
 }
 
 /**

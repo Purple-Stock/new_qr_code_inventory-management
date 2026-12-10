@@ -10,7 +10,7 @@ import {
   updateUserPassword,
   updateUserRole,
 } from "@/lib/db/users";
-import type { UserRole } from "@/db/schema";
+import type { User, UserRole } from "@/db/schema";
 import { getAdminTeamsByIds, getAdminTeamsWithStats } from "@/lib/db/admin";
 import {
   ensureActiveCompanyForUser,
@@ -29,9 +29,10 @@ import {
   upsertAdminTeamNote,
   upsertAdminTeamPipelineStatus,
 } from "@/lib/db/admin-internal";
-import { isSuperAdminUser } from "@/lib/db/super-admin";
 import { ERROR_CODES } from "@/lib/errors";
 import { sendResendEmail } from "@/lib/email/resend";
+import { escapeHtml } from "@/lib/email/chrome";
+import { ensureSuperAdminAccess } from "@/lib/services/super-admin-access";
 import { notifyNewUserRegistered } from "@/lib/services/new-user-alert";
 import { isValidEmail, normalizeEmail } from "@/lib/validation";
 import {
@@ -41,6 +42,7 @@ import {
   notFoundServiceError,
   validationServiceError,
 } from "@/lib/services/errors";
+import { parseOptionalTrimmedString } from "@/lib/contracts/parse-helpers";
 import { toAdminTeamDto } from "@/lib/services/mappers";
 import type { AdminTeamDto, AdminUserDto, ServiceResult } from "@/lib/services/types";
 
@@ -82,6 +84,32 @@ type UpdateUserPayload = {
   password?: string;
 };
 
+type AdminTeamUpdatePayload = {
+  name?: string;
+  notes?: string | null;
+  companyName?: string;
+};
+
+type AdminTeamRecord = Awaited<ReturnType<typeof getAdminTeamsByIds>>[number];
+
+type CampaignSent = {
+  teamId: number;
+  teamName: string;
+  email: string;
+  emailId: string;
+};
+
+type CampaignSkipped = {
+  teamId: number;
+  teamName: string;
+  email: string | null;
+  reason: string;
+};
+
+type CampaignDelivery =
+  | { kind: "sent"; value: CampaignSent }
+  | { kind: "skipped"; value: CampaignSkipped };
+
 function toAdminUserDto(
   user: {
     id: number;
@@ -105,161 +133,275 @@ function toAdminUserDto(
   };
 }
 
-function parseManageableUserRole(value: unknown): ServiceResult<UserRole> {
-  if (typeof value !== "string") {
-    return { ok: false, error: validationServiceError("Role is required") };
-  }
-
-  if (!MANAGEABLE_USER_ROLES.has(value as UserRole)) {
-    return { ok: false, error: validationServiceError("Invalid user role") };
-  }
-
-  return { ok: true, data: value as UserRole };
+function failValidation(message: string): ServiceResult<never> {
+  return { ok: false, error: validationServiceError(message) };
 }
 
-function parseCreateUserPayload(payload: unknown): ServiceResult<CreateUserPayload> {
-  if (!isRecord(payload)) {
-    return { ok: false, error: validationServiceError("Invalid request payload") };
-  }
+function userNotFoundResult(): ServiceResult<never> {
+  return { ok: false, error: notFoundServiceError(ERROR_CODES.USER_NOT_FOUND, "User not found") };
+}
 
-  if (typeof payload.email !== "string") {
-    return { ok: false, error: validationServiceError("Email is required") };
-  }
+function teamNotFoundResult(): ServiceResult<never> {
+  return { ok: false, error: notFoundServiceError(ERROR_CODES.TEAM_NOT_FOUND, "Team not found") };
+}
 
-  const email = normalizeEmail(payload.email);
-  if (!isValidEmail(email)) {
-    return { ok: false, error: validationServiceError("Invalid email format") };
-  }
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
-  if (typeof payload.companyName !== "string") {
-    return { ok: false, error: validationServiceError("Company name is required") };
-  }
-
-  const companyName = payload.companyName.trim();
-  if (!companyName) {
-    return { ok: false, error: validationServiceError("Company name is required") };
-  }
-
-  if (payload.password !== undefined && payload.password !== null) {
-    if (typeof payload.password !== "string" || payload.password.trim().length < 6) {
-      return {
-        ok: false,
-        error: validationServiceError("Password must be at least 6 characters"),
-      };
-    }
-  }
-
-  const password =
-    typeof payload.password === "string" && payload.password.trim()
-      ? payload.password.trim()
-      : undefined;
-
+function catchInternalError(
+  error: unknown,
+  logMessage: string,
+  internalMessage: string
+): ServiceResult<never> {
+  console.error(logMessage, error);
   return {
-    ok: true,
-    data: { email, companyName, password },
+    ok: false,
+    error: internalServiceError(`${internalMessage}: ${errorMessage(error)}`),
   };
 }
 
-function parseUpdateUserPayload(payload: unknown): ServiceResult<UpdateUserPayload> {
-  if (!isRecord(payload)) {
-    return { ok: false, error: validationServiceError("Invalid request payload") };
+function uniqueConstraintOrInternalError(params: {
+  error: unknown;
+  conflictMessage: string;
+  logMessage: string;
+  internalMessage: string;
+}): ServiceResult<never> {
+  if (isUniqueConstraintError(params.error)) {
+    return {
+      ok: false,
+      error: conflictValidationServiceError(params.conflictMessage),
+    };
   }
 
-  const parsed: UpdateUserPayload = {};
-
-  if (payload.email !== undefined) {
-    if (typeof payload.email !== "string") {
-      return { ok: false, error: validationServiceError("Email must be a string") };
-    }
-    const email = normalizeEmail(payload.email);
-    if (!isValidEmail(email)) {
-      return { ok: false, error: validationServiceError("Invalid email format") };
-    }
-    parsed.email = email;
-  }
-
-  if (payload.role !== undefined) {
-    const roleResult = parseManageableUserRole(payload.role);
-    if (!roleResult.ok) {
-      return roleResult;
-    }
-    parsed.role = roleResult.data;
-  }
-
-  if (payload.password !== undefined && payload.password !== null) {
-    if (typeof payload.password !== "string" || payload.password.trim().length < 8) {
-      return {
-        ok: false,
-        error: validationServiceError("Password must be at least 8 characters"),
-      };
-    }
-    parsed.password = payload.password.trim();
-  }
-
-  if (payload.companyName !== undefined) {
-    if (typeof payload.companyName !== "string") {
-      return { ok: false, error: validationServiceError("Company name must be a string") };
-    }
-    const companyName = payload.companyName.trim();
-    if (!companyName) {
-      return { ok: false, error: validationServiceError("Company name is required") };
-    }
-    parsed.companyName = companyName;
-  }
-
-  if (!parsed.email && !parsed.role && !parsed.password && !parsed.companyName) {
-    return { ok: false, error: validationServiceError("No fields to update") };
-  }
-
-  return { ok: true, data: parsed };
+  return catchInternalError(params.error, params.logMessage, params.internalMessage);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseCreateTeamForUserPayload(payload: unknown): ServiceResult<CreateTeamForUserPayload> {
+function readRequiredRecord(payload: unknown): ServiceResult<Record<string, unknown>> {
   if (!isRecord(payload)) {
-    return { ok: false, error: validationServiceError("Invalid request payload") };
+    return failValidation("Invalid request payload");
   }
-
-  if (typeof payload.email !== "string") {
-    return { ok: false, error: validationServiceError("Email is required") };
-  }
-
-  const email = normalizeEmail(payload.email);
-  if (!isValidEmail(email)) {
-    return { ok: false, error: validationServiceError("Invalid email format") };
-  }
-
-  if (typeof payload.teamName !== "string") {
-    return { ok: false, error: validationServiceError("Team name is required") };
-  }
-
-  const teamName = payload.teamName.trim();
-  if (!teamName) {
-    return { ok: false, error: validationServiceError("Team name is required") };
-  }
-
-  if (payload.notes !== undefined && payload.notes !== null && typeof payload.notes !== "string") {
-    return { ok: false, error: validationServiceError("Notes must be a string") };
-  }
-
-  const notes = typeof payload.notes === "string" ? payload.notes.trim() || null : null;
-
-  return { ok: true, data: { email, teamName, notes } };
+  return { ok: true, data: payload };
 }
 
-function isEmailInSuperAdminAllowlist(email: string): boolean {
-  const raw = process.env.SUPER_ADMIN_EMAILS?.trim();
-  if (!raw) return false;
-  const set = new Set(
-    raw
-      .split(",")
-      .map((entry) => entry.trim().toLowerCase())
-      .filter((entry) => entry.length > 0)
+function parseNormalizedEmail(value: string): ServiceResult<string> {
+  const email = normalizeEmail(value);
+  if (!isValidEmail(email)) {
+    return failValidation("Invalid email format");
+  }
+  return { ok: true, data: email };
+}
+
+function readRequiredEmail(value: unknown): ServiceResult<string> {
+  if (typeof value !== "string") {
+    return failValidation("Email is required");
+  }
+  return parseNormalizedEmail(value);
+}
+
+function readOptionalEmail(value: unknown): ServiceResult<string | undefined> {
+  if (value === undefined) {
+    return { ok: true, data: undefined };
+  }
+  if (typeof value !== "string") {
+    return failValidation("Email must be a string");
+  }
+  return parseNormalizedEmail(value);
+}
+
+function readRequiredTrimmedString(
+  value: unknown,
+  requiredMessage: string
+): ServiceResult<string> {
+  if (typeof value !== "string") {
+    return failValidation(requiredMessage);
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return failValidation(requiredMessage);
+  }
+  return { ok: true, data: trimmed };
+}
+
+function readOptionalPresentTrimmedString(
+  value: unknown,
+  typeMessage: string,
+  emptyMessage: string
+): ServiceResult<string | undefined> {
+  if (value === undefined) {
+    return { ok: true, data: undefined };
+  }
+  if (typeof value !== "string") {
+    return failValidation(typeMessage);
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return failValidation(emptyMessage);
+  }
+  return { ok: true, data: trimmed };
+}
+
+function readOptionalMinLengthPassword(
+  value: unknown,
+  minLength: number
+): ServiceResult<string | undefined> {
+  if (value === undefined || value === null) {
+    return { ok: true, data: undefined };
+  }
+  if (typeof value !== "string" || value.trim().length < minLength) {
+    return failValidation(`Password must be at least ${minLength} characters`);
+  }
+  return { ok: true, data: value.trim() };
+}
+
+function readOptionalNotes(value: unknown): ServiceResult<string | null | undefined> {
+  const parsed = parseOptionalTrimmedString(value);
+  return parsed.ok ? { ok: true, data: parsed.data } : failValidation("Notes must be a string");
+}
+
+function readCreateTeamNotes(value: unknown): ServiceResult<string | null> {
+  const parsed = readOptionalNotes(value);
+  if (!parsed.ok) {
+    return parsed;
+  }
+  return { ok: true, data: parsed.data ?? null };
+}
+
+function omitUndefinedFields<T extends object>(value: T): T {
+  return Object.fromEntries(
+    Object.entries(value).filter(([, fieldValue]) => fieldValue !== undefined)
+  ) as T;
+}
+
+function parseManageableUserRole(value: unknown): ServiceResult<UserRole> {
+  if (typeof value !== "string") {
+    return failValidation("Role is required");
+  }
+
+  if (!MANAGEABLE_USER_ROLES.has(value as UserRole)) {
+    return failValidation("Invalid user role");
+  }
+
+  return { ok: true, data: value as UserRole };
+}
+
+function readOptionalManageableUserRole(
+  value: unknown
+): ServiceResult<UserRole | undefined> {
+  if (value === undefined) {
+    return { ok: true, data: undefined };
+  }
+  return parseManageableUserRole(value);
+}
+
+function thenService<A, B>(
+  parsed: ServiceResult<A>,
+  next: (value: A) => ServiceResult<B>
+): ServiceResult<B> {
+  if (!parsed.ok) {
+    return parsed;
+  }
+  return next(parsed.data);
+}
+
+function parseWithRequiredEmail<T>(
+  payload: unknown,
+  finish: (record: Record<string, unknown>, email: string) => ServiceResult<T>
+): ServiceResult<T> {
+  const record = readRequiredRecord(payload);
+  if (!record.ok) {
+    return record;
+  }
+  const email = readRequiredEmail(record.data.email);
+  if (!email.ok) {
+    return email;
+  }
+  return finish(record.data, email.data);
+}
+
+function parseCreateUserPayload(payload: unknown): ServiceResult<CreateUserPayload> {
+  return parseWithRequiredEmail(payload, finishCreateUser);
+}
+
+function finishCreateUser(
+  record: Record<string, unknown>,
+  email: string
+): ServiceResult<CreateUserPayload> {
+  return thenService(
+    readRequiredTrimmedString(record.companyName, "Company name is required"),
+    (companyName) =>
+      thenService(readOptionalMinLengthPassword(record.password, 6), (password) => ({
+        ok: true,
+        data: { email, companyName, password },
+      }))
   );
-  return set.has(email.trim().toLowerCase());
+}
+
+function parseUpdateUserPayload(payload: unknown): ServiceResult<UpdateUserPayload> {
+  const record = readRequiredRecord(payload);
+  if (!record.ok) {
+    return record;
+  }
+
+  const email = readOptionalEmail(record.data.email);
+  if (!email.ok) {
+    return email;
+  }
+
+  const role = readOptionalManageableUserRole(record.data.role);
+  if (!role.ok) {
+    return role;
+  }
+
+  const password = readOptionalMinLengthPassword(record.data.password, 8);
+  if (!password.ok) {
+    return password;
+  }
+
+  const companyName = readOptionalPresentTrimmedString(
+    record.data.companyName,
+    "Company name must be a string",
+    "Company name is required"
+  );
+  if (!companyName.ok) {
+    return companyName;
+  }
+
+  const parsed = omitUndefinedFields({
+    email: email.data,
+    role: role.data,
+    password: password.data,
+    companyName: companyName.data,
+  });
+  if (Object.keys(parsed).length === 0) {
+    return failValidation("No fields to update");
+  }
+
+  return { ok: true, data: parsed };
+}
+
+function parseCreateTeamForUserPayload(
+  payload: unknown
+): ServiceResult<CreateTeamForUserPayload> {
+  return parseWithRequiredEmail(payload, finishCreateTeamForUser);
+}
+
+function finishCreateTeamForUser(
+  record: Record<string, unknown>,
+  email: string
+): ServiceResult<CreateTeamForUserPayload> {
+  return thenService(
+    readRequiredTrimmedString(record.teamName, "Team name is required"),
+    (teamName) =>
+      thenService(readCreateTeamNotes(record.notes), (notes) => ({
+        ok: true,
+        data: { email, teamName, notes },
+      }))
+  );
 }
 
 function toPositiveInteger(value: string | undefined, fallback: number): number {
@@ -269,51 +411,8 @@ function toPositiveInteger(value: string | undefined, fallback: number): number 
   return parsed;
 }
 
-async function ensureSuperAdminAccess(requestUserId: number | null) {
-  if (!requestUserId) {
-    return {
-      ok: false as const,
-      error: makeServiceError(401, ERROR_CODES.USER_NOT_AUTHENTICATED, "User not authenticated"),
-    };
-  }
-
-  const requestUser = await findUserById(requestUserId);
-  if (!requestUser) {
-    return {
-      ok: false as const,
-      error: makeServiceError(401, ERROR_CODES.USER_NOT_AUTHENTICATED, "User not authenticated"),
-    };
-  }
-
-  const hasSuperAdminAccess =
-    requestUser.role === "super_admin" ||
-    (await isSuperAdminUser(requestUser.id)) ||
-    isEmailInSuperAdminAllowlist(requestUser.email);
-  if (!hasSuperAdminAccess) {
-    return {
-      ok: false as const,
-      error: makeServiceError(
-        403,
-        ERROR_CODES.INSUFFICIENT_PERMISSIONS,
-        "Super admin access required"
-      ),
-    };
-  }
-
-  return { ok: true as const, data: requestUser };
-}
-
 function isNonSubscriberStatus(status: string | null | undefined) {
   return !status || status === "canceled" || status === "incomplete_expired";
-}
-
-function escapeHtml(value: string) {
-  return value
-    .split("&").join("&amp;")
-    .split("<").join("&lt;")
-    .split(">").join("&gt;")
-    .split('"').join("&quot;")
-    .split("'").join("&#39;");
 }
 
 function messageToHtml(message: string) {
@@ -469,6 +568,88 @@ function mapAdminEmailProviderError(error: unknown) {
   }
 
   return makeServiceError(502, ERROR_CODES.EMAIL_PROVIDER_ERROR, "Failed to send email via Resend");
+}
+
+function requirePositiveTeamId(teamId: number): ServiceResult<number> {
+  if (!Number.isInteger(teamId) || teamId < 1) {
+    return failValidation("Valid teamId is required");
+  }
+  return { ok: true, data: teamId };
+}
+
+function requireCampaignCopy(
+  subject: string,
+  message: string
+): ServiceResult<{ subject: string; message: string }> {
+  const trimmedSubject = subject.trim();
+  const trimmedMessage = message.trim();
+  if (!trimmedSubject) {
+    return failValidation("Subject is required");
+  }
+  if (!trimmedMessage) {
+    return failValidation("Message is required");
+  }
+  return { ok: true, data: { subject: trimmedSubject, message: trimmedMessage } };
+}
+
+function trimOptional(value: string | undefined): string | undefined {
+  return value?.trim();
+}
+
+function readTrimmedEnv(name: string): string | undefined {
+  return process.env[name]?.trim();
+}
+
+function readResendEnv(): ServiceResult<{ apiKey: string; from: string }> {
+  const apiKey = readTrimmedEnv("RESEND_API_KEY");
+  const from = readTrimmedEnv("RESEND_FROM_EMAIL");
+  if (!apiKey || !from) {
+    return {
+      ok: false,
+      error: makeServiceError(
+        500,
+        ERROR_CODES.EMAIL_NOT_CONFIGURED,
+        "RESEND_API_KEY and RESEND_FROM_EMAIL must be configured"
+      ),
+    };
+  }
+  return { ok: true, data: { apiKey, from } };
+}
+
+function isPositiveInteger(value: number): boolean {
+  return Number.isInteger(value) && value > 0;
+}
+
+function uniquePositiveTeamIds(teamIds: number[]): number[] {
+  return [...new Set(teamIds.filter(isPositiveInteger))];
+}
+
+function campaignDisplayName(team: { companyName: string | null; name: string }): string {
+  return team.companyName || team.name;
+}
+
+function campaignPlainText(message: string, ctaUrl?: string, ctaLabel?: string): string {
+  if (!ctaUrl) {
+    return message;
+  }
+  const label = ctaLabel || "Ativar assinatura";
+  return `${message}\n\n${label}: ${ctaUrl}`;
+}
+
+async function requireAdminTeamById(teamId: number): Promise<ServiceResult<AdminTeamRecord>> {
+  const teams = await getAdminTeamsByIds([teamId]);
+  const team = teams[0];
+  if (!team) {
+    return teamNotFoundResult();
+  }
+  return { ok: true, data: team };
+}
+
+function requireTeamOwnerEmail(ownerEmail: string | null): ServiceResult<string> {
+  if (!ownerEmail) {
+    return failValidation("Client has no email configured");
+  }
+  return { ok: true, data: ownerEmail };
 }
 
 export async function getAllTeamsForSuperAdmin(params: {
@@ -651,6 +832,69 @@ export async function createUserAsSuperAdmin(params: {
   }
 }
 
+async function maybeUpdateUserEmail(
+  existingUser: User,
+  email: string | undefined
+): Promise<ServiceResult<User>> {
+  if (!email || email === existingUser.email) {
+    return { ok: true, data: existingUser };
+  }
+
+  const duplicate = await findUserByEmail(email);
+  if (duplicate && duplicate.id !== existingUser.id) {
+    return {
+      ok: false,
+      error: conflictValidationServiceError("A user with this email already exists"),
+    };
+  }
+
+  const emailUpdated = await updateUserEmail(existingUser.id, email);
+  if (!emailUpdated) {
+    return { ok: false, error: internalServiceError("Failed to update user email") };
+  }
+  return { ok: true, data: emailUpdated };
+}
+
+async function maybeUpdateUserRole(user: User, role: UserRole | undefined): Promise<User> {
+  if (!role || role === user.role) {
+    return user;
+  }
+  return updateUserRole(user.id, role);
+}
+
+async function maybeUpdateUserPassword(
+  user: User,
+  password: string | undefined
+): Promise<User> {
+  if (!password) {
+    return user;
+  }
+  return updateUserPassword(user.id, password);
+}
+
+async function currentCompanyNameForUser(userId: number): Promise<string | null> {
+  const names = await getPrimaryCompanyNamesByUserIds([userId]);
+  return names.get(userId) ?? null;
+}
+
+async function maybeUpdateUserCompanyName(
+  userId: number,
+  companyName: string | undefined,
+  currentCompanyName: string | null
+): Promise<ServiceResult<string | null>> {
+  if (!companyName) {
+    return { ok: true, data: currentCompanyName };
+  }
+
+  const companyId = await getActiveCompanyIdForUser(userId);
+  if (!companyId) {
+    return failValidation("User is not linked to a company");
+  }
+
+  await updateCompanyName(companyId, companyName);
+  return { ok: true, data: companyName };
+}
+
 export async function updateUserAsSuperAdmin(params: {
   requestUserId: number | null;
   userId: number;
@@ -668,56 +912,24 @@ export async function updateUserAsSuperAdmin(params: {
 
   const existingUser = await findUserById(params.userId);
   if (!existingUser) {
-    return {
-      ok: false,
-      error: notFoundServiceError(ERROR_CODES.USER_NOT_FOUND, "User not found"),
-    };
+    return userNotFoundResult();
   }
 
   try {
-    let updatedUser = existingUser;
-
-    if (parsed.data.email && parsed.data.email !== existingUser.email) {
-      const duplicate = await findUserByEmail(parsed.data.email);
-      if (duplicate && duplicate.id !== existingUser.id) {
-        return {
-          ok: false,
-          error: conflictValidationServiceError("A user with this email already exists"),
-        };
-      }
-
-      const emailUpdated = await updateUserEmail(existingUser.id, parsed.data.email);
-      if (!emailUpdated) {
-        return {
-          ok: false,
-          error: internalServiceError("Failed to update user email"),
-        };
-      }
-      updatedUser = emailUpdated;
+    const emailResult = await maybeUpdateUserEmail(existingUser, parsed.data.email);
+    if (!emailResult.ok) {
+      return emailResult;
     }
 
-    if (parsed.data.role && parsed.data.role !== updatedUser.role) {
-      updatedUser = await updateUserRole(updatedUser.id, parsed.data.role);
-    }
-
-    if (parsed.data.password) {
-      updatedUser = await updateUserPassword(updatedUser.id, parsed.data.password);
-    }
-
-    let companyName = (await getPrimaryCompanyNamesByUserIds([updatedUser.id])).get(
-      updatedUser.id
-    ) ?? null;
-
-    if (parsed.data.companyName) {
-      const companyId = await getActiveCompanyIdForUser(updatedUser.id);
-      if (!companyId) {
-        return {
-          ok: false,
-          error: validationServiceError("User is not linked to a company"),
-        };
-      }
-      await updateCompanyName(companyId, parsed.data.companyName);
-      companyName = parsed.data.companyName;
+    const withRole = await maybeUpdateUserRole(emailResult.data, parsed.data.role);
+    const updatedUser = await maybeUpdateUserPassword(withRole, parsed.data.password);
+    const companyNameResult = await maybeUpdateUserCompanyName(
+      updatedUser.id,
+      parsed.data.companyName,
+      await currentCompanyNameForUser(updatedUser.id)
+    );
+    if (!companyNameResult.ok) {
+      return companyNameResult;
     }
 
     console.info("[AUDIT] super_admin_update_user", {
@@ -725,28 +937,21 @@ export async function updateUserAsSuperAdmin(params: {
       userId: updatedUser.id,
       email: updatedUser.email,
       role: updatedUser.role,
-      companyName,
+      companyName: companyNameResult.data,
       at: new Date().toISOString(),
     });
 
     return {
       ok: true,
-      data: { user: toAdminUserDto(updatedUser, companyName) },
+      data: { user: toAdminUserDto(updatedUser, companyNameResult.data) },
     };
   } catch (error) {
-    if (isUniqueConstraintError(error)) {
-      return {
-        ok: false,
-        error: conflictValidationServiceError("A user with this email already exists"),
-      };
-    }
-
-    console.error("Error updating user as super admin:", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      error: internalServiceError(`An error occurred while updating the user: ${message}`),
-    };
+    return uniqueConstraintOrInternalError({
+      error,
+      conflictMessage: "A user with this email already exists",
+      logMessage: "Error updating user as super admin:",
+      internalMessage: "An error occurred while updating the user",
+    });
   }
 }
 
@@ -903,52 +1108,42 @@ export async function createTeamForUserAsSuperAdmin(params: {
   }
 }
 
-function parseAdminTeamUpdatePayload(payload: unknown): ServiceResult<{
-  name?: string;
-  notes?: string | null;
-  companyName?: string;
-}> {
-  if (!isRecord(payload)) {
-    return { ok: false, error: validationServiceError("Invalid request payload") };
+function parseAdminTeamUpdatePayload(payload: unknown): ServiceResult<AdminTeamUpdatePayload> {
+  const record = readRequiredRecord(payload);
+  if (!record.ok) {
+    return record;
   }
 
-  const result: {
-    name?: string;
-    notes?: string | null;
-    companyName?: string;
-  } = {};
-
-  if (payload.name !== undefined) {
-    if (typeof payload.name !== "string") {
-      return { ok: false, error: validationServiceError("Team name must be a string") };
-    }
-    const name = payload.name.trim();
-    if (!name) {
-      return { ok: false, error: validationServiceError("Team name is required") };
-    }
-    result.name = name;
+  const name = readOptionalPresentTrimmedString(
+    record.data.name,
+    "Team name must be a string",
+    "Team name is required"
+  );
+  if (!name.ok) {
+    return name;
   }
 
-  if (payload.notes !== undefined) {
-    if (payload.notes !== null && typeof payload.notes !== "string") {
-      return { ok: false, error: validationServiceError("Notes must be a string") };
-    }
-    result.notes = typeof payload.notes === "string" ? payload.notes.trim() || null : null;
+  const notes = readOptionalNotes(record.data.notes);
+  if (!notes.ok) {
+    return notes;
   }
 
-  if (payload.companyName !== undefined) {
-    if (typeof payload.companyName !== "string") {
-      return { ok: false, error: validationServiceError("Company name must be a string") };
-    }
-    const companyName = payload.companyName.trim();
-    if (!companyName) {
-      return { ok: false, error: validationServiceError("Company name is required") };
-    }
-    result.companyName = companyName;
+  const companyName = readOptionalPresentTrimmedString(
+    record.data.companyName,
+    "Company name must be a string",
+    "Company name is required"
+  );
+  if (!companyName.ok) {
+    return companyName;
   }
 
+  const result = omitUndefinedFields({
+    name: name.data,
+    notes: notes.data,
+    companyName: companyName.data,
+  });
   if (Object.keys(result).length === 0) {
-    return { ok: false, error: validationServiceError("At least one field must be provided") };
+    return failValidation("At least one field must be provided");
   }
 
   return { ok: true, data: result };
@@ -970,6 +1165,25 @@ function parseAdminTeamDeletePayload(payload: unknown): ServiceResult<{ force: b
   return { ok: true, data: { force: payload.force === true } };
 }
 
+async function applyAdminTeamUpdates(
+  teamId: number,
+  existingTeam: { companyId: number | null },
+  parsed: AdminTeamUpdatePayload
+): Promise<ServiceResult<void>> {
+  const { companyName, ...teamFields } = parsed;
+  if (Object.keys(teamFields).length > 0) {
+    await updateTeam(teamId, teamFields);
+  }
+  if (companyName === undefined) {
+    return { ok: true, data: undefined };
+  }
+  if (!existingTeam.companyId) {
+    return failValidation("Team is not linked to a company");
+  }
+  await updateCompanyName(existingTeam.companyId, companyName);
+  return { ok: true, data: undefined };
+}
+
 export async function updateTeamAsSuperAdmin(params: {
   requestUserId: number | null;
   teamId: number;
@@ -987,35 +1201,18 @@ export async function updateTeamAsSuperAdmin(params: {
 
   const existingTeam = await getTeamWithStats(params.teamId);
   if (!existingTeam) {
-    return {
-      ok: false,
-      error: notFoundServiceError(ERROR_CODES.TEAM_NOT_FOUND, "Team not found"),
-    };
+    return teamNotFoundResult();
   }
 
   try {
-    const { companyName, ...teamFields } = parsed.data;
-
-    if (Object.keys(teamFields).length > 0) {
-      await updateTeam(params.teamId, teamFields);
-    }
-
-    if (companyName !== undefined) {
-      if (!existingTeam.companyId) {
-        return {
-          ok: false,
-          error: validationServiceError("Team is not linked to a company"),
-        };
-      }
-      await updateCompanyName(existingTeam.companyId, companyName);
+    const applied = await applyAdminTeamUpdates(params.teamId, existingTeam, parsed.data);
+    if (!applied.ok) {
+      return applied;
     }
 
     const [updatedTeam] = await getAdminTeamsByIds([params.teamId]);
     if (!updatedTeam) {
-      return {
-        ok: false,
-        error: notFoundServiceError(ERROR_CODES.TEAM_NOT_FOUND, "Team not found"),
-      };
+      return teamNotFoundResult();
     }
 
     console.info("[AUDIT] super_admin_update_team", {
@@ -1030,20 +1227,36 @@ export async function updateTeamAsSuperAdmin(params: {
       data: { team: toAdminTeamDto(updatedTeam) },
     };
   } catch (error) {
-    if (isUniqueConstraintError(error)) {
-      return {
-        ok: false,
-        error: conflictValidationServiceError("A team with this name already exists"),
-      };
-    }
-
-    console.error("Error updating team as super admin:", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      error: internalServiceError(`An error occurred while updating the team: ${message}`),
-    };
+    return uniqueConstraintOrInternalError({
+      error,
+      conflictMessage: "A team with this name already exists",
+      logMessage: "Error updating team as super admin:",
+      internalMessage: "An error occurred while updating the team",
+    });
   }
+}
+
+function blockedActiveSubscriptionDeleteError(
+  force: boolean,
+  subscriptionStatus: string | null | undefined
+): ServiceResult<never> | null {
+  if (force) {
+    return null;
+  }
+  if (!subscriptionStatus) {
+    return null;
+  }
+  if (!BLOCKED_TEAM_DELETE_SUBSCRIPTION_STATUSES.has(subscriptionStatus)) {
+    return null;
+  }
+  return {
+    ok: false,
+    error: makeServiceError(
+      409,
+      ERROR_CODES.VALIDATION_ERROR,
+      "Cannot delete team while subscription is active. Use force=true to override."
+    ),
+  };
 }
 
 export async function deleteTeamAsSuperAdmin(params: {
@@ -1063,25 +1276,15 @@ export async function deleteTeamAsSuperAdmin(params: {
 
   const existingTeam = await getTeamWithStats(params.teamId);
   if (!existingTeam) {
-    return {
-      ok: false,
-      error: notFoundServiceError(ERROR_CODES.TEAM_NOT_FOUND, "Team not found"),
-    };
+    return teamNotFoundResult();
   }
 
-  if (
-    !parsed.data.force &&
-    existingTeam.stripeSubscriptionStatus &&
-    BLOCKED_TEAM_DELETE_SUBSCRIPTION_STATUSES.has(existingTeam.stripeSubscriptionStatus)
-  ) {
-    return {
-      ok: false,
-      error: makeServiceError(
-        409,
-        ERROR_CODES.VALIDATION_ERROR,
-        "Cannot delete team while subscription is active. Use force=true to override."
-      ),
-    };
+  const blocked = blockedActiveSubscriptionDeleteError(
+    parsed.data.force,
+    existingTeam.stripeSubscriptionStatus
+  );
+  if (blocked) {
+    return blocked;
   }
 
   try {
@@ -1103,13 +1306,140 @@ export async function deleteTeamAsSuperAdmin(params: {
 
     return { ok: true, data: { teamId: params.teamId } };
   } catch (error) {
-    console.error("Error deleting team as super admin:", error);
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      error: internalServiceError(`An error occurred while deleting the team: ${message}`),
-    };
+    return catchInternalError(
+      error,
+      "Error deleting team as super admin:",
+      "An error occurred while deleting the team"
+    );
   }
+}
+
+function skippedCampaign(
+  teamId: number,
+  teamName: string,
+  email: string | null,
+  reason: string
+): CampaignDelivery {
+  return {
+    kind: "skipped",
+    value: { teamId, teamName, email, reason },
+  };
+}
+
+function evaluateCampaignRecipient(
+  teamId: number,
+  team: AdminTeamRecord | undefined
+):
+  | CampaignDelivery
+  | { kind: "ready"; team: AdminTeamRecord & { ownerEmail: string } } {
+  if (!team) {
+    return skippedCampaign(teamId, `Team #${teamId}`, null, "Cliente nao encontrado");
+  }
+  if (!isNonSubscriberStatus(team.stripeSubscriptionStatus)) {
+    return skippedCampaign(
+      team.id,
+      team.name,
+      team.ownerEmail,
+      "Cliente possui assinatura ativa ou em cobranca"
+    );
+  }
+  if (!team.ownerEmail) {
+    return skippedCampaign(team.id, team.name, null, "Cliente sem email cadastrado");
+  }
+  return { kind: "ready", team: { ...team, ownerEmail: team.ownerEmail } };
+}
+
+function recordCampaignDelivery(
+  delivery: CampaignDelivery,
+  sent: CampaignSent[],
+  skipped: CampaignSkipped[]
+): void {
+  if (delivery.kind === "sent") {
+    sent.push(delivery.value);
+    return;
+  }
+  skipped.push(delivery.value);
+}
+
+async function sendCampaignToTeam(params: {
+  team: AdminTeamRecord & { ownerEmail: string };
+  apiKey: string;
+  from: string;
+  subject: string;
+  message: string;
+  ctaUrl?: string;
+  ctaLabel?: string;
+}): Promise<CampaignDelivery> {
+  try {
+    const emailId = await sendResendEmail({
+      apiKey: params.apiKey,
+      from: params.from,
+      to: params.team.ownerEmail,
+      subject: params.subject,
+      html: buildCampaignHtml({
+        teamName: campaignDisplayName(params.team),
+        message: params.message,
+        ctaUrl: params.ctaUrl,
+        ctaLabel: params.ctaLabel,
+      }),
+      text: campaignPlainText(params.message, params.ctaUrl, params.ctaLabel),
+    });
+    return {
+      kind: "sent",
+      value: {
+        teamId: params.team.id,
+        teamName: params.team.name,
+        email: params.team.ownerEmail,
+        emailId,
+      },
+    };
+  } catch (error) {
+    console.error("Failed to send Resend email for team", {
+      teamId: params.team.id,
+      error,
+    });
+    return skippedCampaign(
+      params.team.id,
+      params.team.name,
+      params.team.ownerEmail,
+      "Falha no envio via Resend"
+    );
+  }
+}
+
+async function dispatchCampaignEmails(params: {
+  uniqueTeamIds: number[];
+  teams: AdminTeamRecord[];
+  apiKey: string;
+  from: string;
+  subject: string;
+  message: string;
+  ctaUrl?: string;
+  ctaLabel?: string;
+}): Promise<{ sent: CampaignSent[]; skipped: CampaignSkipped[] }> {
+  const teamById = new Map(params.teams.map((team) => [team.id, team]));
+  const sent: CampaignSent[] = [];
+  const skipped: CampaignSkipped[] = [];
+
+  for (const teamId of params.uniqueTeamIds) {
+    const recipient = evaluateCampaignRecipient(teamId, teamById.get(teamId));
+    if (recipient.kind !== "ready") {
+      recordCampaignDelivery(recipient, sent, skipped);
+      continue;
+    }
+    const delivery = await sendCampaignToTeam({
+      team: recipient.team,
+      apiKey: params.apiKey,
+      from: params.from,
+      subject: params.subject,
+      message: params.message,
+      ctaUrl: params.ctaUrl,
+      ctaLabel: params.ctaLabel,
+    });
+    recordCampaignDelivery(delivery, sent, skipped);
+  }
+
+  return { sent, skipped };
 }
 
 export async function sendNonSubscriberCampaign(params: {
@@ -1122,8 +1452,8 @@ export async function sendNonSubscriberCampaign(params: {
 }): Promise<
   ServiceResult<{
     requested: number;
-    sent: Array<{ teamId: number; teamName: string; email: string; emailId: string }>;
-    skipped: Array<{ teamId: number; teamName: string; email: string | null; reason: string }>;
+    sent: CampaignSent[];
+    skipped: CampaignSkipped[];
   }>
 > {
   const access = await ensureSuperAdminAccess(params.requestUserId);
@@ -1131,115 +1461,40 @@ export async function sendNonSubscriberCampaign(params: {
     return access;
   }
 
-  const subject = params.subject.trim();
-  const message = params.message.trim();
-  const ctaUrl = params.ctaUrl?.trim();
-  const ctaLabel = params.ctaLabel?.trim();
-  const uniqueTeamIds = [
-    ...new Set(params.teamIds.filter((teamId) => Number.isInteger(teamId) && teamId > 0)),
-  ];
+  const copy = requireCampaignCopy(params.subject, params.message);
+  if (!copy.ok) {
+    return copy;
+  }
 
-  if (!subject) {
-    return { ok: false, error: validationServiceError("Subject is required") };
-  }
-  if (!message) {
-    return { ok: false, error: validationServiceError("Message is required") };
-  }
+  const uniqueTeamIds = uniquePositiveTeamIds(params.teamIds);
   if (uniqueTeamIds.length === 0) {
-    return { ok: false, error: validationServiceError("Select at least one team") };
+    return failValidation("Select at least one team");
   }
 
-  const apiKey = process.env.RESEND_API_KEY?.trim();
-  const from = process.env.RESEND_FROM_EMAIL?.trim();
-  if (!apiKey || !from) {
-    return {
-      ok: false,
-      error: makeServiceError(
-        500,
-        ERROR_CODES.EMAIL_NOT_CONFIGURED,
-        "RESEND_API_KEY and RESEND_FROM_EMAIL must be configured"
-      ),
-    };
+  const resend = readResendEnv();
+  if (!resend.ok) {
+    return resend;
   }
+
+  const ctaUrl = trimOptional(params.ctaUrl);
+  const ctaLabel = trimOptional(params.ctaLabel);
 
   try {
-    const teams = await getAdminTeamsByIds(uniqueTeamIds);
-    const teamById = new Map(teams.map((team) => [team.id, team]));
-    const sent: Array<{ teamId: number; teamName: string; email: string; emailId: string }> = [];
-    const skipped: Array<{ teamId: number; teamName: string; email: string | null; reason: string }> =
-      [];
-
-    for (const teamId of uniqueTeamIds) {
-      const team = teamById.get(teamId);
-      if (!team) {
-        skipped.push({
-          teamId,
-          teamName: `Team #${teamId}`,
-          email: null,
-          reason: "Cliente nao encontrado",
-        });
-        continue;
-      }
-
-      if (!isNonSubscriberStatus(team.stripeSubscriptionStatus)) {
-        skipped.push({
-          teamId: team.id,
-          teamName: team.name,
-          email: team.ownerEmail ?? null,
-          reason: "Cliente possui assinatura ativa ou em cobranca",
-        });
-        continue;
-      }
-
-      if (!team.ownerEmail) {
-        skipped.push({
-          teamId: team.id,
-          teamName: team.name,
-          email: null,
-          reason: "Cliente sem email cadastrado",
-        });
-        continue;
-      }
-
-      try {
-        const emailId = await sendResendEmail({
-          apiKey,
-          from,
-          to: team.ownerEmail,
-          subject,
-          html: buildCampaignHtml({
-            teamName: team.companyName || team.name,
-            message,
-            ctaUrl,
-            ctaLabel,
-          }),
-          text: `${message}${ctaUrl ? `\n\n${ctaLabel || "Ativar assinatura"}: ${ctaUrl}` : ""}`,
-        });
-
-        sent.push({
-          teamId: team.id,
-          teamName: team.name,
-          email: team.ownerEmail,
-          emailId,
-        });
-      } catch (error) {
-        console.error("Failed to send Resend email for team", {
-          teamId: team.id,
-          error,
-        });
-        skipped.push({
-          teamId: team.id,
-          teamName: team.name,
-          email: team.ownerEmail,
-          reason: "Falha no envio via Resend",
-        });
-      }
-    }
+    const { sent, skipped } = await dispatchCampaignEmails({
+      uniqueTeamIds,
+      teams: await getAdminTeamsByIds(uniqueTeamIds),
+      apiKey: resend.data.apiKey,
+      from: resend.data.from,
+      subject: copy.data.subject,
+      message: copy.data.message,
+      ctaUrl,
+      ctaLabel,
+    });
 
     await insertAdminEmailCampaignLog({
       requestedByUserId: access.data.id,
-      subject,
-      message,
+      subject: copy.data.subject,
+      message: copy.data.message,
       ctaUrl,
       ctaLabel,
       requestedCount: uniqueTeamIds.length,
@@ -1287,69 +1542,53 @@ export async function sendAdminClientEmail(params: {
     return access;
   }
 
-  if (!Number.isInteger(params.teamId) || params.teamId < 1) {
-    return { ok: false, error: validationServiceError("Valid teamId is required") };
+  const teamId = requirePositiveTeamId(params.teamId);
+  if (!teamId.ok) {
+    return teamId;
   }
 
-  const subject = params.subject.trim();
-  const message = params.message.trim();
-  if (!subject) {
-    return { ok: false, error: validationServiceError("Subject is required") };
-  }
-  if (!message) {
-    return { ok: false, error: validationServiceError("Message is required") };
+  const copy = requireCampaignCopy(params.subject, params.message);
+  if (!copy.ok) {
+    return copy;
   }
 
-  const apiKey = process.env.RESEND_API_KEY?.trim();
-  const from = process.env.RESEND_FROM_EMAIL?.trim();
-  if (!apiKey || !from) {
-    return {
-      ok: false,
-      error: makeServiceError(
-        500,
-        ERROR_CODES.EMAIL_NOT_CONFIGURED,
-        "RESEND_API_KEY and RESEND_FROM_EMAIL must be configured"
-      ),
-    };
+  const resend = readResendEnv();
+  if (!resend.ok) {
+    return resend;
   }
 
-  const teams = await getAdminTeamsByIds([params.teamId]);
-  const team = teams[0];
-  if (!team) {
-    return {
-      ok: false,
-      error: makeServiceError(404, ERROR_CODES.TEAM_NOT_FOUND, "Team not found"),
-    };
+  const teamResult = await requireAdminTeamById(params.teamId);
+  if (!teamResult.ok) {
+    return teamResult;
   }
-  if (!team.ownerEmail) {
-    return {
-      ok: false,
-      error: validationServiceError("Client has no email configured"),
-    };
+
+  const ownerEmail = requireTeamOwnerEmail(teamResult.data.ownerEmail);
+  if (!ownerEmail.ok) {
+    return ownerEmail;
   }
 
   try {
     const emailId = await sendResendEmail({
-      apiKey,
-      from,
-      to: team.ownerEmail,
-      subject,
+      apiKey: resend.data.apiKey,
+      from: resend.data.from,
+      to: ownerEmail.data,
+      subject: copy.data.subject,
       html: buildCampaignHtml({
-        teamName: team.companyName || team.name,
-        message,
+        teamName: campaignDisplayName(teamResult.data),
+        message: copy.data.message,
       }),
-      text: message,
+      text: copy.data.message,
     });
 
     const lastEmailSentAt = await markAdminTeamEmailSent({
-      teamId: team.id,
+      teamId: teamResult.data.id,
       updatedByUserId: access.data.id,
     });
 
     console.info("[AUDIT] super_admin_send_client_email", {
       requestUserId: access.data.id,
-      teamId: team.id,
-      email: team.ownerEmail,
+      teamId: teamResult.data.id,
+      email: ownerEmail.data,
       emailId,
       at: lastEmailSentAt.toISOString(),
     });
@@ -1357,8 +1596,8 @@ export async function sendAdminClientEmail(params: {
     return {
       ok: true,
       data: {
-        teamId: team.id,
-        email: team.ownerEmail,
+        teamId: teamResult.data.id,
+        email: ownerEmail.data,
         emailId,
         lastEmailSentAt: lastEmailSentAt.toISOString(),
       },

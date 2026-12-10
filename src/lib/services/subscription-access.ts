@@ -7,36 +7,48 @@ export interface TeamBillingSnapshot {
 
 const ACTIVE_SUBSCRIPTION_STATUSES = new Set(["active", "trialing", "canceling"]);
 
-export function hasActiveTeamSubscription(team: TeamBillingSnapshot): boolean {
-  if (ACTIVE_SUBSCRIPTION_STATUSES.has(team.stripeSubscriptionStatus ?? "")) {
-    // Preserve the previous behavior for legacy callers/tests that only know the
-    // subscription status and do not provide Stripe identifiers or billing end dates.
-    if (
-      team.stripeSubscriptionId === undefined &&
-      team.stripeCurrentPeriodEnd === undefined
-    ) {
-      return true;
-    }
+function isFutureInstant(value: Date | string): boolean {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.getTime() > Date.now();
+}
 
-    if (team.stripeSubscriptionId) {
-      return true;
-    }
+function hasRecognizedStripeStatus(team: TeamBillingSnapshot): boolean {
+  return ACTIVE_SUBSCRIPTION_STATUSES.has(team.stripeSubscriptionStatus ?? "");
+}
 
-    if (team.stripeCurrentPeriodEnd) {
-      const manualBillingPeriodEnd = new Date(team.stripeCurrentPeriodEnd);
-      if (
-        Number.isFinite(manualBillingPeriodEnd.getTime()) &&
-        manualBillingPeriodEnd.getTime() > Date.now()
-      ) {
-        return true;
-      }
-    }
-  }
+function hasLegacyStatusOnlyAccess(team: TeamBillingSnapshot): boolean {
+  // Preserve the previous behavior for legacy callers/tests that only know the
+  // subscription status and do not provide Stripe identifiers or billing end dates.
+  return (
+    team.stripeSubscriptionId === undefined &&
+    team.stripeCurrentPeriodEnd === undefined
+  );
+}
 
-  if (!team.manualTrialEndsAt) {
+function hasFutureField(
+  value: Date | string | null | undefined
+): boolean {
+  return Boolean(value) && isFutureInstant(value as Date | string);
+}
+
+function hasLiveStripeAccess(team: TeamBillingSnapshot): boolean {
+  return Boolean(team.stripeSubscriptionId) || hasFutureField(team.stripeCurrentPeriodEnd);
+}
+
+function hasActiveStripeAccess(team: TeamBillingSnapshot): boolean {
+  if (!hasRecognizedStripeStatus(team)) {
     return false;
   }
+  if (hasLegacyStatusOnlyAccess(team)) {
+    return true;
+  }
+  return hasLiveStripeAccess(team);
+}
 
-  const manualTrialEndsAt = new Date(team.manualTrialEndsAt);
-  return Number.isFinite(manualTrialEndsAt.getTime()) && manualTrialEndsAt.getTime() > Date.now();
+function hasActiveManualTrial(team: TeamBillingSnapshot): boolean {
+  return hasFutureField(team.manualTrialEndsAt);
+}
+
+export function hasActiveTeamSubscription(team: TeamBillingSnapshot): boolean {
+  return hasActiveStripeAccess(team) || hasActiveManualTrial(team);
 }

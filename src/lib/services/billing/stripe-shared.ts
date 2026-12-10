@@ -42,6 +42,24 @@ export function getPriceIdFromStripeSubscription(
   return subscription.items.data[0]?.price?.id ?? null;
 }
 
+function isActiveOrTrialing(status: string): boolean {
+  return status === "active" || status === "trialing";
+}
+
+function stripeCancellationReason(subscription: Stripe.Subscription): string | undefined {
+  return subscription.cancellation_details?.reason;
+}
+
+function isCancelingStripeSubscription(subscription: Stripe.Subscription): boolean {
+  if (!isActiveOrTrialing(subscription.status)) {
+    return false;
+  }
+  if (subscription.cancel_at || subscription.cancel_at_period_end) {
+    return true;
+  }
+  return stripeCancellationReason(subscription) === "cancellation_requested";
+}
+
 /**
  * Map Stripe subscription → app status.
  * WHY "canceling": Stripe may keep status `active`/`trialing` while cancel_at is set;
@@ -50,19 +68,7 @@ export function getPriceIdFromStripeSubscription(
 export function getEffectiveStripeSubscriptionStatus(
   subscription: Stripe.Subscription
 ): string {
-  if (subscription.cancel_at && ["active", "trialing"].includes(subscription.status)) {
-    return "canceling";
-  }
-  if (subscription.cancel_at_period_end && subscription.status === "active") {
-    return "canceling";
-  }
-  if (subscription.cancel_at_period_end && subscription.status === "trialing") {
-    return "canceling";
-  }
-  if (
-    subscription.cancellation_details?.reason === "cancellation_requested" &&
-    ["active", "trialing"].includes(subscription.status)
-  ) {
+  if (isCancelingStripeSubscription(subscription)) {
     return "canceling";
   }
   return subscription.status;

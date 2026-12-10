@@ -44,22 +44,22 @@ const permissionMatrix: Record<Permission, UserRole[]> = {
   "transaction:delete": ["admin", "operator"],
 };
 
+const USER_ROLES = ["admin", "operator", "viewer", "super_admin"] as const;
+const TEAM_MEMBER_ROLES = ["admin", "operator", "viewer", "custom"] as const;
+
+function isOneOf<T extends string>(
+  value: unknown,
+  allowed: readonly T[]
+): value is T {
+  return typeof value === "string" && (allowed as readonly string[]).includes(value);
+}
+
 export function isUserRole(value: unknown): value is UserRole {
-  return (
-    value === "admin" ||
-    value === "operator" ||
-    value === "viewer" ||
-    value === "super_admin"
-  );
+  return isOneOf(value, USER_ROLES);
 }
 
 export function isTeamMemberRole(value: unknown): value is TeamMemberRole {
-  return (
-    value === "admin" ||
-    value === "operator" ||
-    value === "viewer" ||
-    value === "custom"
-  );
+  return isOneOf(value, TEAM_MEMBER_ROLES);
 }
 
 export function can(role: UserRole, permission: Permission) {
