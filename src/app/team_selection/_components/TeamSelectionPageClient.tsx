@@ -12,6 +12,7 @@ import {
   Users,
 } from "lucide-react";
 import { AppHeader } from "@/components/brand/AppHeader";
+import { LoadingSpinner } from "@/components/shared/PageStatus";
 import { Button } from "@/components/ui/button";
 import { ui } from "@/lib/ui";
 import { TeamCard } from "@/components/TeamCard";
@@ -220,7 +221,7 @@ export default function TeamSelectionPage() {
 
           {isLoading ? (
             <div className="py-16 text-center">
-              <div className="mb-4 inline-block h-8 w-8 rounded-full border-2 border-hairline border-t-brand" />
+              <LoadingSpinner className="mb-4 h-8 w-8" />
               <p className="text-sm text-ink-2">{t.teamSelection.loadingTeams}</p>
             </div>
           ) : teams.length === 0 ? (

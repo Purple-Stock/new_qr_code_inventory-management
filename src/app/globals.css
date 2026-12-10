@@ -30,6 +30,22 @@
 @layer base {
   * {
     @apply border-border;
+    scrollbar-width: thin;
+    scrollbar-color: #6B21A8 #f4f4f5;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-track {
+    background: #f4f4f5;
+  }
+  *::-webkit-scrollbar-thumb {
+    background-color: #6B21A8;
+    border-radius: 999px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: #5B188F;
   }
   body {
     @apply bg-canvas text-ink antialiased;
