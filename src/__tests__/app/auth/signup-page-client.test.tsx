@@ -111,4 +111,81 @@ describe("SignUpPage", () => {
       })
     );
   });
+
+  it("tracks signup started, completed and failed with the Cleat beacon", async () => {
+    const cleat = vi.fn();
+    (window as unknown as { cleat: typeof cleat }).cleat = cleat;
+
+    const password = faker.internet.password({ length: 18, memorable: false });
+    const email = faker.internet.email({ provider: "purplestock.com.br" }).toLowerCase();
+
+    mockedFetchApiJsonResult.mockResolvedValueOnce({
+      ok: true,
+      status: 201,
+      data: { user: { id: 7, role: "owner" } },
+    } as any);
+
+    render(<SignUpPage />);
+    fireEvent.change(screen.getByLabelText("Nome da empresa"), {
+      target: { value: "Purple Stock" },
+    });
+    fireEvent.change(screen.getByLabelText("E-mail"), {
+      target: { value: email },
+    });
+    fireEvent.change(screen.getByLabelText("Telefone"), {
+      target: { value: "(11) 98888-7777" },
+    });
+    fireEvent.change(screen.getByLabelText("Senha"), {
+      target: { value: password },
+    });
+    fireEvent.change(screen.getByLabelText("Confirmar senha"), {
+      target: { value: password },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Criar conta" }));
+
+    await waitFor(() => {
+      expect(cleat).toHaveBeenCalledWith("event", "signup_completed", { status: 201 });
+    });
+    expect(cleat).toHaveBeenCalledWith("event", "signup_started");
+    delete (window as unknown as { cleat?: typeof cleat }).cleat;
+  });
+
+  it("tracks signup_failed with the HTTP status when the API rejects it", async () => {
+    const cleat = vi.fn();
+    (window as unknown as { cleat: typeof cleat }).cleat = cleat;
+
+    const password = faker.internet.password({ length: 18, memorable: false });
+    const email = faker.internet.email({ provider: "purplestock.com.br" }).toLowerCase();
+
+    mockedFetchApiJsonResult.mockResolvedValue({
+      ok: false,
+      error: { status: 409, errorCode: "EMAIL_ALREADY_IN_USE", error: "exists" },
+    } as any);
+
+    render(<SignUpPage />);
+    fireEvent.change(screen.getByLabelText("Nome da empresa"), {
+      target: { value: "Purple Stock" },
+    });
+    fireEvent.change(screen.getByLabelText("E-mail"), {
+      target: { value: email },
+    });
+    fireEvent.change(screen.getByLabelText("Telefone"), {
+      target: { value: "(11) 98888-7777" },
+    });
+    fireEvent.change(screen.getByLabelText("Senha"), {
+      target: { value: password },
+    });
+    fireEvent.change(screen.getByLabelText("Confirmar senha"), {
+      target: { value: password },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Criar conta" }));
+
+    await waitFor(() => {
+      expect(cleat).toHaveBeenCalledWith("event", "signup_failed", {
+        status: 409,
+        code: "EMAIL_ALREADY_IN_USE",
+      });
+    });
+    delete (window as unknown as { cleat?: typeof cleat }).cleat;
+  });
 });

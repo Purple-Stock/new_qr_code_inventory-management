@@ -10,6 +10,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import Link from "next/link"
 import { useTranslation } from "@/lib/i18n"
 import { fetchApiJsonResult } from "@/lib/api-client"
+import { trackCleatEvent } from "@/lib/cleat-analytics"
 import { ERROR_CODES } from "@/lib/errors"
 import { BrandMark } from "@/components/brand/BrandMark"
 import { LanguageSwitch } from "@/components/brand/LanguageSwitch"
@@ -40,15 +41,18 @@ export default function SignUpPage() {
     e.preventDefault()
     setError("")
     setSuccess("")
+    trackCleatEvent("signup_started")
 
     // Validation
     if (password !== confirmPassword) {
       setError(t.auth.signup.passwordMismatch)
+      trackCleatEvent("signup_failed", { status: 422, reason: "password_mismatch" })
       return
     }
 
     if (password.length < 6) {
       setError(t.auth.signup.passwordMinLength)
+      trackCleatEvent("signup_failed", { status: 422, reason: "password_short" })
       return
     }
 
@@ -66,6 +70,10 @@ export default function SignUpPage() {
 
       if (!result.ok) {
         setError(getSignupErrorMessage(result.error.errorCode, result.error.error))
+        trackCleatEvent("signup_failed", {
+          status: result.error.status,
+          code: result.error.errorCode ?? "",
+        })
         setIsLoading(false)
         return
       }
@@ -76,9 +84,11 @@ export default function SignUpPage() {
       }
 
       setSuccess(t.auth.signup.accountCreatedRedirecting)
+      trackCleatEvent("signup_completed", { status: result.status })
       router.push("/team_selection")
     } catch (err) {
       setError(t.auth.signup.unexpectedError)
+      trackCleatEvent("signup_failed", { status: 0 })
       setIsLoading(false)
     }
   }
